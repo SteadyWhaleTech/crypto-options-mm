@@ -1,0 +1,65 @@
+# OKX V5 统一账户（OPTION 卖权做市 + SWAP 永续对冲，支持 Portfolio Margin 与模拟盘）。
+# 复制为 okx.toml 使用；密钥只走环境变量，不写这里。
+
+[general]
+mode = "paper"                 # paper | live；live 还需 confirm_live 与 OKX API 环境变量
+confirm_live = ""              # live 必须填 "I_UNDERSTAND"
+venue = "okx"
+
+[credentials]
+env = ["OKX_API_KEY", "OKX_API_SECRET", "OKX_API_PASSPHRASE"]
+
+[venue]
+currency = "BTC"
+underlying = "BTC-USD"
+okx_inst_family = "BTC-USD"
+hedge_symbol = "BTC-USDT-SWAP"
+settlement = "inverse"         # OKX 期权为币本位反向结算，内部自动换算为线性 USD 聚合
+okx_demo = true                # true=模拟盘（Header 自动带 x-simulated-trading: 1，WS 走 wspap.okx.com）
+okx_use_mmp = false            # 机构做市商可设为 true 启用 mmp_and_post_only
+
+[quoter]
+base_half_spread = 15.0        # 内部统一按线性 USD 计价，挂单前自动换算为 BTC 贴 tick
+gamma_risk = 0.0
+vega_risk = 0.0
+inventory_skew = 2.0
+max_inventory = 50.0
+max_size = 1.0
+
+[shadow]
+spot_vol_beta = -2e-6
+spot_drift = 0.0
+vol_drift = 0.0
+
+[hedge]
+risk_aversion = 1.0
+futures_drift = 0.0
+futures_sigma = 0.6
+hedge_band = 0.05
+r = 0.0
+fee_bps = 2.0
+cancel_on_move_bps = 8.0
+
+[risk]
+max_position = 100.0
+max_order_qty = 10.0
+max_notional = 500000.0
+max_orders_per_sec = 20
+max_price_deviation_bps = 200
+stale_book_ms = 2000
+max_loss = 0.0
+max_open_orders = 16
+rolling_loss_window_secs = 900
+rolling_max_loss = 0.0
+markout_cooldown_bps = -0.8
+markout_cooldown_secs = 900
+markout_max_trips = 2
+
+[chain]
+# OKX 合约命名：{ULY}-{YYMMDD}-{STRIKE}-{C|P}，contract_size=0.01 BTC/张（按合约面值调整）
+instruments = [
+  { instrument = "BTC-USD-261225-45000-P", strike = 45000.0, kind = "put",  tau = 0.03, iv_fallback = 0.62, lot = 1.0, tick = 0.0005, step = 1.0, contract_size = 0.01 },
+  { instrument = "BTC-USD-261225-47000-C", strike = 47000.0, kind = "call", tau = 0.03, iv_fallback = 0.60, lot = 1.0, tick = 0.0005, step = 1.0, contract_size = 0.01 },
+  { instrument = "BTC-USD-261225-47000-P", strike = 47000.0, kind = "put",  tau = 0.03, iv_fallback = 0.60, lot = 1.0, tick = 0.0005, step = 1.0, contract_size = 0.01 },
+  { instrument = "BTC-USD-261225-50000-C", strike = 50000.0, kind = "call", tau = 0.03, iv_fallback = 0.58, lot = 1.0, tick = 0.0005, step = 1.0, contract_size = 0.01 },
+]

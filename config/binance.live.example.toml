@@ -1,0 +1,61 @@
+# Binance 主网小资金实盘起步配置（eapi USDT 线性期权 + fapi USDT-M 永续对冲）。
+# 安全门控（fail-closed）：复制为 binance.live.toml 后必须手动填 confirm_live = "I_UNDERSTAND"
+# 并设置环境变量 BINANCE_API_KEY / BINANCE_API_SECRET 才会真正发送实盘下单请求。
+# 建议先加 --dry-run 跑主网真实行情纸流，确认无误后再去掉 --dry-run 小手数实盘。
+
+[general]
+mode = "live"
+confirm_live = ""              # 实盘前手动改为 "I_UNDERSTAND"
+venue = "binance"
+
+[credentials]
+env = ["BINANCE_API_KEY", "BINANCE_API_SECRET"]
+
+[venue]
+currency = "USDT"
+underlying = "BTCUSDT"
+settlement = "linear"
+testnet = false                # false=主网（eapi.binance.com + fapi.binance.com）
+
+[quoter]
+# 按主网实盘 BTC-261215-47000-C 盘口（bid=275 / ask=280，1 tick = $5）标定
+base_half_spread = 5.0         # USD 半价差底线（1 tick = $5）
+gamma_risk = 10000.0           # 1DTE ATM gamma≈3e-4 时额外加宽 ~$3
+vega_risk = 0.0
+inventory_skew = 2.0
+max_inventory = 0.5            # 小资金起步：单合约库存上限 0.5 BTC
+max_size = 0.05
+
+[shadow]
+spot_vol_beta = -2.36e-6       # 2025 IS 实证估计现货-波动率杠杆系数
+spot_drift = 0.0
+vol_drift = 0.0
+
+[hedge]
+risk_aversion = 1.0
+futures_drift = 0.0
+futures_sigma = 0.60
+hedge_band = 0.02              # 永续对冲不交易区间（BTC）
+r = 0.0
+fee_bps = 2.0
+cancel_on_move_bps = 12.0      # 标的瞬间跳动 >=12bps 立即全撤防毒流
+
+[risk]
+max_position = 1.0             # 全链期权净张数硬上限
+max_order_qty = 0.05           # 单笔下单硬上限（BTC）
+max_notional = 25000.0         # 名义敞口硬上限（USD）
+max_orders_per_sec = 20
+max_price_deviation_bps = 1500 # 期权权利金口径 ±15% 防胖手指（短期限期权自身价差常达 2%~10%）
+stale_book_ms = 2000
+max_loss = 50.0                # 实盘硬止损（USD），触发即全撤停机
+max_open_orders = 16
+rolling_loss_window_secs = 900
+rolling_max_loss = 30.0        # 15 分钟滚动峰值回撤熔断（USD）
+markout_cooldown_bps = -0.8
+markout_cooldown_secs = 900
+markout_max_trips = 2
+
+[chain]
+auto_chain = true              # 启动自动拉取 /eapi/v1/exchangeInfo 当周 ATM 附近 6 个活跃合约
+max_contracts = 6
+default_lot = 0.01             # 最小手数起步（0.01 BTC）

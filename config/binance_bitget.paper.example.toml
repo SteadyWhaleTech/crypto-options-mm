@@ -1,0 +1,69 @@
+# 跨所组合示例配置：Binance eapi（USDT 线性期权）+ Bitget V2（USDT-M 永续对冲腿）。
+# 复制为 binance_bitget.toml 使用；密钥只走环境变量，不写这里。
+
+[general]
+mode = "paper"                 # paper | live；live 还需 confirm_live 与全部 5 个环境变量
+confirm_live = ""              # live 必须填 "I_UNDERSTAND"
+venue = "binance+bitget"
+
+[credentials]
+env = [
+  "BINANCE_API_KEY",
+  "BINANCE_API_SECRET",
+  "BITGET_API_KEY",
+  "BITGET_API_SECRET",
+  "BITGET_API_PASSPHRASE",
+]
+
+[venue]
+currency = "USDT"
+underlying = "BTCUSDT"
+hedge_symbol = "BTCUSDT"
+settlement = "linear"
+testnet = true                 # Binance testnet
+bitget_demo = true             # Bitget 模拟盘（Header 自动加 paptrading: 1，WS 走 wspap.bitget.com）
+bitget_product_type = "USDT-FUTURES"
+
+[quoter]
+base_half_spread = 10.0
+gamma_risk = 0.0
+vega_risk = 0.0
+inventory_skew = 2.0
+max_inventory = 50.0
+max_size = 1.0
+
+[shadow]
+spot_vol_beta = -2e-6
+spot_drift = 0.0
+vol_drift = 0.0
+
+[hedge]
+risk_aversion = 1.0
+futures_drift = 0.0
+futures_sigma = 0.6
+hedge_band = 0.05
+r = 0.0
+fee_bps = 2.0
+
+[risk]
+max_position = 100.0
+max_order_qty = 10.0
+max_notional = 500000.0
+max_orders_per_sec = 20
+max_price_deviation_bps = 150.0
+stale_book_ms = 2000
+max_loss = 0.0
+max_open_orders = 16
+rolling_loss_window_secs = 900
+rolling_max_loss = 0.0
+markout_cooldown_bps = -0.8
+markout_cooldown_secs = 900
+markout_max_trips = 2
+
+[chain]
+instruments = [
+  { instrument = "BTC-260130-95000-P",  strike = 95000.0,  kind = "put",  tau = 0.082, iv_fallback = 0.62, lot = 0.1, tick = 5.0, step = 0.01, contract_size = 1.0 },
+  { instrument = "BTC-260130-100000-C", strike = 100000.0, kind = "call", tau = 0.082, iv_fallback = 0.60, lot = 0.1, tick = 5.0, step = 0.01, contract_size = 1.0 },
+  { instrument = "BTC-260130-100000-P", strike = 100000.0, kind = "put",  tau = 0.082, iv_fallback = 0.60, lot = 0.1, tick = 5.0, step = 0.01, contract_size = 1.0 },
+  { instrument = "BTC-260130-105000-C", strike = 105000.0, kind = "call", tau = 0.082, iv_fallback = 0.58, lot = 0.1, tick = 5.0, step = 0.01, contract_size = 1.0 },
+]

@@ -1,0 +1,60 @@
+# 期权做市 paper 示例配置。复制为 deribit.toml 使用；密钥只走环境变量，不写这里。
+
+[general]
+mode = "paper"                 # paper | live；live 还需 confirm_live 与环境变量
+confirm_live = ""              # live 必须填 "I_UNDERSTAND"
+venue = "deribit"
+
+[credentials]
+# live 模式启动时要求以下环境变量齐全（名称按实际填写）
+env = ["DERIBIT_CLIENT_ID", "DERIBIT_CLIENT_SECRET"]
+
+[venue]
+currency = "BTC"
+testnet = true
+
+[quoter]
+base_half_spread = 0.0005       # 期权半价差（BTC 计价）
+gamma_risk = 0.0
+vega_risk = 0.0
+inventory_skew = 0.0
+max_inventory = 100.0
+max_size = 1.0
+
+[shadow]
+spot_vol_beta = -2e-6
+spot_drift = 0.0
+vol_drift = 0.0
+
+[hedge]
+risk_aversion = 1.0
+futures_drift = 0.0
+futures_sigma = 0.6
+jump_intensity = 0.0
+jump_mean = 0.0
+jump_sigma = 0.0
+basis_sigma = 0.0
+hedge_band = 0.05              # 期货对冲不交易区间（张）
+r = 0.0
+fee_bps = 1.0
+
+[risk]
+max_position = 100.0
+max_order_qty = 10.0
+max_notional = 10000.0
+max_orders_per_sec = 5
+max_price_deviation_bps = 50.0
+stale_book_ms = 2000
+max_loss = 0.0                 # paper 示例关闭硬亏损 kill；live 按资金设置正数（USD）
+max_open_orders = 8
+rolling_loss_window_secs = 900
+rolling_max_loss = 0.0         # 0 关闭滚动回撤熔断；live 建议如 200.0
+markout_cooldown_bps = -0.8
+markout_cooldown_secs = 900
+markout_max_trips = 2
+
+[chain]
+# 阶段二接 Deribit 后由 exchangeInfo / 链订阅自动填充；此处为 paper 示例
+instruments = [
+  { instrument = "BTC-30JAN26-100000-C", strike = 100000.0, kind = "call", tau = 0.082, iv_fallback = 0.6, lot = 0.1 },
+]
