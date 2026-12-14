@@ -1,17 +1,15 @@
-"""Monte Carlo harness for comparing hedge policies under normal / stress regimes.
+"""蒙特卡洛框架，用于在正常 / 压力情景下对比不同对冲策略。
 
-Policies
+策略
 --------
-delta_only   hedge Black-Scholes delta (the naive baseline)
-shadow       hedge Delta_shadow (vega * beta slippage correction)
-mv_full      hedge Delta_hedge + expected-return tilt, with jump risk priced
-             into the effective variance (the paper's rationalisation)
+delta_only  对冲 Black-Scholes Delta（朴素基线）
+shadow      对冲 Delta_shadow（vega * beta 滑移修正）
+mv_full     对冲 Delta_hedge + 预期收益倾斜，并将跳跃风险计入有效方差
+            （论文的解释版本）
 
-The harness simulates a market maker who has sold options to clients and hedges
-in the futures market at each minute.  It records realised hedge error, P&L
-volatility and the retained net delta.  Under a stress regime with positive
-futures drift, ``mv_full`` retains more delta and reduces hedge-trading cost,
-matching the paper's April 2025 finding.
+本框架模拟一名已向客户卖出期权、并在每个分钟上到期货市场对冲的做市商。
+它记录已实现对冲误差、P&L 波动率与保留的净 Delta。在期货漂移为正的压力情景下，
+``mv_full`` 保留更多 Delta 并降低对冲交易成本，与论文 2025 年 4 月的发现一致。
 """
 
 from __future__ import annotations
@@ -38,11 +36,11 @@ class SimConfig:
     tau: float = 30.0 / 365.0
     sigma0: float = 0.55
     base_rate: float = 0.05
-    contract_size: float = 0.01   # BTC per linear option unit
-    hedge_band: float = 0.002     # in underlying units
+    contract_size: float = 0.01   # 每个线性期权单位对应的 BTC 数量
+    hedge_band: float = 0.002     # 以标的单位计
     min_trade: float = 0.0
     is_call: bool = True
-    n_short: int = 50             # contracts sold to clients
+    n_short: int = 50             # 卖给客户的合约数
     stress: bool = False
 
 
@@ -75,8 +73,8 @@ class SimResult:
 
 def _regime(cfg: SimConfig) -> tuple[float, float, SpotVolModel, RiskModel]:
     if cfg.stress:
-        # "Liberation day" style: jump risk up, vol-spot beta more negative,
-        # expected futures drift positive (retaining long delta is rewarded).
+        # “解放日”式情景：跳跃风险上升，波动率-现货 beta 更负，
+        # 预期期货漂移为正（保留多头 Delta 会获得回报）。
         spot_model = SpotVolModel(
             spot_drift=-0.4,
             vol_drift=0.9,
@@ -118,7 +116,7 @@ def _regime(cfg: SimConfig) -> tuple[float, float, SpotVolModel, RiskModel]:
 
 
 def simulate(cfg: SimConfig, policy: Policy) -> SimResult:
-    """Run one hedge policy over a simulated minute-level path."""
+    """在一条模拟的分钟级路径上运行一种对冲策略。"""
     if policy not in ("delta_only", "shadow", "mv_full"):
         raise ValueError(f"unknown policy: {policy}")
 
@@ -131,7 +129,7 @@ def simulate(cfg: SimConfig, policy: Policy) -> SimResult:
     remaining_tau = cfg.tau
 
     for step in range(cfg.steps):
-        # Update local model with current forward/vol.
+        # 用当前远期价格 / 波动率更新局部模型。
         sm = SpotVolModel(
             spot_drift=sm_base.spot_drift,
             vol_drift=sm_base.vol_drift,
@@ -162,8 +160,8 @@ def simulate(cfg: SimConfig, policy: Policy) -> SimResult:
         g_new = black76_greeks(F, cfg.strike, remaining_tau, sigma, cfg.base_rate,
                                "call" if cfg.is_call else "put")
         book_new = _scale(g_new, -cfg.n_short * cfg.contract_size)
-        d_option = book_new.price - book.price  # USD, already scaled by contract qty
-        # Futures P&L: position is in underlying units, so multiply by dF.
+        d_option = book_new.price - book.price  # USD，已按合约数量缩放
+        # 期货 P&L：持仓以标的单位计，因此乘以 dF。
         d_futures = futures_pos * (F - F_before)
         res.pnl.append(d_option + d_futures - abs(trade) * cfg.forward0 * 0.00001)
         res.hedge_error.append(book_new.delta - futures_pos)
@@ -171,7 +169,7 @@ def simulate(cfg: SimConfig, policy: Policy) -> SimResult:
         res.turnover += abs(trade)
         futures_pos = target
 
-        # Keep sigma in a sane range.
+        # 将 sigma 维持在合理区间内。
         sigma = min(max(sigma, 0.05), 3.0)
 
     return res
@@ -190,7 +188,7 @@ def _step(F: float, sigma: float, cfg: SimConfig, sm: SpotVolModel,
     rho = -0.4 if cfg.stress else -0.2
     vol_of_vol = 0.6 if cfg.stress else 0.4
 
-    # Jump component.
+    # 跳跃分量。
     n_jumps = _poisson(rng, sm.jump_intensity * cfg.dt)
     jump = 0.0
     for _ in range(n_jumps):
@@ -208,7 +206,7 @@ def _step(F: float, sigma: float, cfg: SimConfig, sm: SpotVolModel,
 
 
 def _poisson(rng: random.Random, lam: float) -> int:
-    """Knuth's algorithm for small lambda (no numpy dependency)."""
+    """适用于小 lambda 的 Knuth 算法（不依赖 numpy）。"""
     if lam <= 0:
         return 0
     limit = math.exp(-lam)

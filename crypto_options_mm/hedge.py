@@ -1,28 +1,25 @@
-"""Mean-variance futures hedging with Gaussian + jump risk and inventory tilt.
+"""含高斯风险 + 跳跃风险与库存倾斜的均值-方差期货对冲。
 
-Paper's stylised model: the futures hedge separates (i) a risk-minimising
-adjustment for nonlinear option exposure from (ii) an expected-return-driven
-directional tilt.  During the April 2025 tariff shock the authors find the
-futures hedge slope moves from -0.955 to -0.795: market makers deliberately
-retain positive net delta rather than mechanically hedging to zero.
+论文的风格化模型：期货对冲被拆分为 (i) 针对期权非线性敞口的风险最小化调整，
+与 (ii) 由预期收益驱动的方向性倾斜。作者发现，在 2025 年 4 月关税冲击期间，
+期货对冲斜率从 -0.955 移动到 -0.795：做市商刻意保留正的净 Delta，
+而不是机械地把 Delta 对冲到零。
 
-Model
+模型
 -----
-Let x be the futures position (units of underlying) and G the option book's
-delta to hedge.  One-step P&L:
+设 x 为期货持仓（标的单位），G 为待对冲的期权账簿 Delta。单步 P&L：
 
     dP = (G - x) dF + 0.5 Vomma dsigma^2 + Vanna dF dsigma - cost(x)
 
-Variance of dF is split into a diffusive part sigma_F^2 dt and a compound
-Poisson jump part lambda (mu_J^2 + sigma_J^2) dt, plus basis noise.
+dF 的方差拆分为扩散部分 sigma_F^2 dt、复合泊松跳跃部分
+lambda (mu_J^2 + sigma_J^2) dt，外加基差噪声。
 
-Minimising Var[dP]/(2 * risk_aversion) - E[dP] gives
+最小化 Var[dP]/(2 * risk_aversion) - E[dP] 可得
 
     x* = G_shadow + mu_F / (risk_aversion * sigma_eff^2)
 
-where sigma_eff^2 includes both Gaussian and jump second moments, and the
-second term is the directional tilt.  A larger expected futures return
-(or a lower risk aversion) -> more retained delta.
+其中 sigma_eff^2 同时包含高斯与跳跃二阶矩，第二项即为方向性倾斜。
+预期期货收益越高（或风险厌恶越低）→ 保留的 Delta 越多。
 """
 
 from __future__ import annotations
@@ -35,16 +32,16 @@ from .shadow import SpotVolModel, hedge_delta
 
 @dataclass(frozen=True)
 class RiskModel:
-    """Risk parameters for the mean-variance hedge.
+    """均值-方差对冲的风险参数。
 
-    risk_aversion      lambda (>0); larger -> closer to pure risk minimisation
-    futures_sigma      annualised diffusive vol of the futures (decimal)
-    jump_intensity     Poisson arrivals per year
-    jump_mean          mean jump size in fraction of forward (signed)
-    jump_sigma         std of jump size in fraction of forward
-    basis_sigma        extra annualised basis/funding noise (decimal)
-    futures_drift      annualised expected futures return (decimal), the
-                       expected-return signal driving the directional tilt
+    risk_aversion      lambda（>0）；越大 → 越接近纯风险最小化
+    futures_sigma      期货的年化扩散波动率（小数）
+    jump_intensity     每年泊松跳跃到达次数
+    jump_mean          平均跳跃幅度，占远期的比例（带符号）
+    jump_sigma         跳跃幅度的标准差，占远期的比例
+    basis_sigma        额外的年化基差 / 资金噪声（小数）
+    futures_drift      年化预期期货收益（小数），即驱动方向性倾斜的
+                       预期收益信号
     """
 
     risk_aversion: float = 1.0
@@ -64,17 +61,17 @@ class RiskModel:
 
 @dataclass(frozen=True)
 class HedgePlan:
-    """Result of a hedge computation (all quantities in underlying units)."""
+    """对冲计算结果（所有量均以标的单位计）。"""
 
-    target_futures: float     # desired futures position (signed)
-    shadow_component: float   # risk-minimising Greek-based component
-    tilt_component: float     # expected-return tilt: residual net delta kept
+    target_futures: float     # 目标期货持仓（带符号）
+    shadow_component: float   # 风险最小化的希腊字母基础分量
+    tilt_component: float     # 预期收益倾斜：保留下来的残余净 Delta
     current_futures: float
-    trade: float              # target - current, after band/truncation
+    trade: float              # target - current，经区间 / 截断处理后
 
     @property
     def net_delta_after(self) -> float:
-        """Residual option delta after the futures position is put on."""
+        """建立期货持仓后剩余的期权 Delta。"""
         return -self.shadow_component + self.target_futures
 
 
@@ -83,19 +80,18 @@ def hedge_target(
     spot_model: SpotVolModel,
     risk: RiskModel,
 ) -> HedgePlan:
-    """Optimal futures position for one option (or an aggregated Greek book).
+    """单个期权（或聚合后的希腊字母账簿）的最优期货持仓。
 
-    Sign convention: positive ``greeks.delta`` means long option directional
-    exposure; a negative futures position offsets it.  ``target_futures`` is
-    the signed futures position to hold, not the trade.
+    符号约定：``greeks.delta`` 为正表示期权方向敞口做多；用负的期货持仓对冲它。
+    ``target_futures`` 是应持有的带符号期货持仓，而非本次交易动作。
     """
     if risk.risk_aversion <= 0:
         raise ValueError("risk_aversion must be positive")
 
-    shadow = -hedge_delta(greeks, spot_model)  # futures position that offsets the book
-    var = risk.effective_variance(1.0)  # annualised variance incl. jumps
-    # Expected-return tilt, as a fraction of the Greek-based hedge.  Positive
-    # drift -> slightly more futures than pure delta -> positive net delta.
+    shadow = -hedge_delta(greeks, spot_model)  # 抵消账簿的期货持仓
+    var = risk.effective_variance(1.0)  # 含跳跃的年化方差
+    # 预期收益倾斜，按希腊字母基础对冲的比例计。正漂移 → 期货略多于纯 Delta
+    # 对冲 → 留下正的净 Delta。
     tilt_fraction = risk.futures_drift / (risk.risk_aversion * var)
     tilt = shadow * tilt_fraction
     target = shadow + tilt
@@ -109,7 +105,7 @@ def hedge_band(
     band: float = 0.0,
     min_trade: float = 0.0,
 ) -> HedgePlan:
-    """Apply a no-trade band and minimum trade size to a hedge plan."""
+    """对对冲计划应用不交易区间（no-trade band）与最小交易规模。"""
     raw = plan.target_futures - current_futures
     if abs(raw) <= band:
         trade = 0.0

@@ -1,15 +1,14 @@
-"""Replicate the paper's level and first-difference futures-hedge regressions.
+"""复现论文的水平值与一阶差分期货对冲回归。
 
-Paper specification (Figure 12 note):
+论文设定（图 12 注释）：
 
   (1)  delta_FUTR = b0 + bS delta_OPTN + eps
   (2)  delta_FUTR = b0 + bS delta_OPTN + bV V + bG Gamma + bOm Vomma
                     + bLa Vanna + eps
   (3)  delta_FUTR = b0 + bG' G + 1{Shock} (g0 + g'G G) + eps
 
-Implemented with a dependency-free OLS (normal equations + Gaussian
-elimination with partial pivoting).  For production use with many regressors
-replace with statsmodels / numpy.linalg.lstsq.
+采用零依赖 OLS 实现（正规方程 + 部分主元高斯消元）。若生产环境自变量很多，
+应替换为 statsmodels / numpy.linalg.lstsq。
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ class RegressionResult:
 
 
 def ols(y: Sequence[float], X: Sequence[Row]) -> RegressionResult:
-    """Ordinary least squares with an intercept prepended to X."""
+    """普通最小二乘，自动在 X 前添加截距项。"""
     n = len(y)
     if n == 0 or len(X) != n:
         raise ValueError("y and X must have the same non-zero length")
@@ -43,7 +42,7 @@ def ols(y: Sequence[float], X: Sequence[Row]) -> RegressionResult:
     if any(len(row) != k_all - 1 for row in X):
         raise ValueError("X rows must have equal length")
 
-    # Build X'X and X'y with intercept in column 0.
+    # 构造 X'X 与 X'y，截距位于第 0 列。
     xtx = [[0.0] * k_all for _ in range(k_all)]
     xty = [0.0] * k_all
     for yi, row in zip(y, X):
@@ -68,7 +67,7 @@ def ols(y: Sequence[float], X: Sequence[Row]) -> RegressionResult:
 
 
 def _solve(a: list[list[float]], b: list[float]) -> list[float]:
-    """Gaussian elimination with partial pivoting."""
+    """部分主元高斯消元。"""
     n = len(b)
     m = [row[:] + [bi] for row, bi in zip(a, b)]
     for col in range(n):
@@ -99,10 +98,10 @@ def fit_hedge_regression(
     shock: Sequence[float] | None = None,
     first_difference: bool = False,
 ) -> RegressionResult:
-    """Fit one of the paper's hedge regressions.
+    """拟合论文中的某一种对冲回归。
 
-    ``shock`` is a 0/1 indicator; when provided, an interaction of the shock
-    indicator with every Greek regressor is added (specification 3).
+    ``shock`` 为 0/1 指示变量；提供时，会加入冲击指示变量与每个希腊字母
+    自变量的交互项（即设定 3）。
     """
     series = [futures_delta, option_delta]
     if any(s is not None for s in (vega, gamma, vomma, vanna)):
@@ -122,7 +121,7 @@ def fit_hedge_regression(
     y = list(series[0])
     X = [list(s) for s in zip(*series[1:])]
     if shock is not None:
-        shock_col = len(series) - 2  # index of shock in X (after y)
+        shock_col = len(series) - 2  # X 中冲击变量的列索引（y 之后）
         greek_cols = [i for i in range(shock_col)]
         for row in X:
             s = row[shock_col]

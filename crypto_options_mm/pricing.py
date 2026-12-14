@@ -1,15 +1,14 @@
-"""Black-76 greeks for European options on crypto futures.
+"""加密货币期货欧式期权的 Black-76 希腊字母。
 
-Only the standard normal CDF/PDF from ``math`` are used; no scipy dependency.
-Volatility is a decimal (0.6 == 60%), time is in years, rates are continuous.
+仅使用 ``math`` 库中的标准正态 CDF/PDF，不依赖 scipy。
+波动率为小数形式（0.6 即 60%），时间以年为单位，利率为连续复利。
 
-Crypto-specific notes
+加密货币特别说明
 ---------------------
-* Deribit BTC/ETH options are inverse (settled in coin). For those, convert to
-  a linear USD notional with ``inverse_to_linear`` before aggregating greeks,
-  or pass the USD-denominated forward directly.
-* ``r`` should be the USD funding/short-rate proxy over the option tenor; for
-  short-dated crypto options setting r=0 is usually a fine first approximation.
+* Deribit 的 BTC/ETH 期权是反向（inverse，以币结算）合约。聚合希腊字母前，
+  应先用 ``inverse_to_linear`` 换算为线性 USD 名义本金，或直接传入以 USD 计价的远期价格。
+* ``r`` 应为期权期限内的 USD 资金费率 / 短端利率代理；对于短期限加密期权，
+  取 r=0 通常是一个不错的一阶近似。
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ from typing import Literal
 
 
 def norm_cdf(x: float) -> float:
-    """Standard normal CDF (Abramowitz-Stegun 7.1.26, |eps| < 7.5e-8)."""
+    """标准正态分布 CDF（Abramowitz-Stegun 7.1.26 近似，|误差| < 7.5e-8）。"""
     t = 1.0 / (1.0 + 0.2316419 * abs(x))
     poly = t * (
         0.319381530
@@ -36,28 +35,27 @@ def norm_pdf(x: float) -> float:
 
 @dataclass(frozen=True)
 class Greeks:
-    """Black-76 sensitivities, per 1 unit of option (linear USD notional)."""
+    """Black-76 敏感度，按 1 单位期权（线性 USD 名义本金）计。"""
 
     price: float
-    delta: float   # dV/dF (forward units)
+    delta: float   # dV/dF（远期价格单位）
     gamma: float   # d2V/dF2
-    vega: float    # dV/dsigma, sigma as decimal (NOT per vol point)
-    theta: float   # dV/dt, per year
+    vega: float    # dV/dsigma，sigma 为小数形式（非按波动率百分点）
+    theta: float   # dV/dt，按年计
     rho: float     # dV/dr
-    vanna: float   # d2V/dF dsigma
-    vomma: float   # d2V/dsigma2 (a.k.a. volga)
+    vanna: float   # d2V/dF·dsigma
+    vomma: float   # d2V/dsigma2（亦称 volga）
 
 
 def spot_to_forward(spot: float, r: float, carry: float, tau: float) -> float:
-    """F = S * exp((r - carry) * tau). ``carry`` is the continuous dividend /
-    staking / funding yield of the underlying."""
+    """F = S * exp((r - carry) * tau)。``carry`` 为标的的连续股息 / 质押收益 / 资金费率。"""
     return spot * exp((r - carry) * tau)
 
 
 def inverse_to_linear(price_inverse: float, spot: float, multiplier: float = 1.0) -> float:
-    """Convert a coin-denominated (inverse) option price to USD notional.
+    """将以币计价的（反向）期权价格换算为 USD 名义本金。
 
-    Inverse payoff is in coin: ``multiplier * USD_payoff / spot``.
+    反向期权的 payoff 以币计：``multiplier * USD_payoff / spot``。
     """
     return price_inverse * spot * multiplier
 
@@ -70,10 +68,10 @@ def black76_greeks(
     r: float = 0.0,
     kind: Literal["call", "put"] = "call",
 ) -> Greeks:
-    """Black-76 price and first/second order greeks.
+    """Black-76 价格与一阶 / 二阶希腊字母。
 
-    Vanna and vomma are the cross-sensitivities used by the paper's
-    "delta slippage" adjustment (higher-order Greeks in the futures regression).
+    Vanna 与 Vomma 是论文“Delta 滑移”修正中使用的交叉敏感度
+    （期货回归中的高阶希腊字母项）。
     """
     if forward <= 0 or strike <= 0:
         raise ValueError("forward and strike must be positive")
@@ -107,7 +105,7 @@ def black76_greeks(
     pdf1 = norm_pdf(d1)
     n1, n2 = norm_cdf(d1), norm_cdf(d2)
 
-    intrinsic = forward * n1 - strike * n2  # call forward-value
+    intrinsic = forward * n1 - strike * n2  # 看涨期权的远期内在价值
     price = disc * intrinsic if kind == "call" else disc * (strike - forward + intrinsic)
     delta = disc * n1 if kind == "call" else disc * (n1 - 1.0)
     gamma = disc * pdf1 / (forward * vol_time)

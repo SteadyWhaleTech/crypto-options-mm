@@ -1,12 +1,11 @@
-"""Two-sided option quoting with inventory skew and Greeks risk loading.
+"""带库存偏移与希腊字母风险加价的双边期权报价。
 
-The quote engine prices with Black-76, then shifts the mid by an inventory
-skew and widens the spread by a risk loading proportional to the book's
-shadow-gamma and vega/vomma exposure.  A separate futures hedge plan (see
-``hedge.py``) keeps the directional book within the target band.
+报价引擎先用 Black-76 定价，然后按库存偏移（inventory skew）移动中间价，
+并按账簿的影子 Gamma 与 Vega/Vomma 敞口成正比地加宽价差。独立的期货对冲计划
+（见 ``hedge.py``）将方向账簿维持在目标区间内。
 
-This is deliberately simple: it is a research harness for testing hedging
-ideas, not a production quoting engine with adverse-selection/queue models.
+此处刻意保持简单：这是用于验证对冲思路的研究框架，
+不是具备逆向选择 / 队列位置模型的生产报价引擎。
 """
 
 from __future__ import annotations
@@ -31,14 +30,14 @@ class Quote:
 
 @dataclass(frozen=True)
 class QuoteEngine:
-    """Configuration for inventory-aware quoting.
+    """库存感知报价的配置。
 
-    base_half_spread  minimum half-spread in price units
-    gamma_risk        spread loading per unit of shadow gamma (USD price units)
-    vega_risk         spread loading per unit of vega
-    inventory_skew    mid shift per unit of inventory (price per contract)
-    max_inventory     absolute inventory cap before quoting one-sided
-    max_size          maximum size per side
+    base_half_spread  最小半价差（价格单位）
+    gamma_risk        每单位影子 Gamma 的价差加价（USD 价格单位）
+    vega_risk         每单位 Vega 的价差加价
+    inventory_skew    每单位库存对应的中间价偏移（每合约价格）
+    max_inventory     绝对库存上限，超出后只做单边报价
+    max_size          每边最大挂单量
     """
 
     base_half_spread: float = 1.0
@@ -69,7 +68,7 @@ class QuoteEngine:
         bid = mid - half
         ask = mid + half
 
-        # Cap at max_inventory: beyond the cap only quote the reducing side.
+        # 达到 max_inventory 上限：超出后只报减少库存的一侧。
         bid_size = self.max_size
         ask_size = self.max_size
         if inventory >= self.max_inventory:
@@ -89,5 +88,5 @@ class QuoteEngine:
         skew: float,
         half_spread: float,
     ) -> Quote:
-        """Convenience constructor for externally computed quotes."""
+        """便捷构造器，用于使用外部已算好的报价。"""
         return Quote(bid, ask, mid, bid_size, ask_size, skew, half_spread)
