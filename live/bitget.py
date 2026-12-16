@@ -102,7 +102,7 @@ def build_bitget_order_body(
     else:
         body["orderType"] = "market"
     if reduce_only:
-        body["reduceOnly"] = "YES"
+        body["reduceOnly"] = "yes"
     return body
 
 
@@ -135,7 +135,7 @@ def parse_bitget_ticker_ws(raw: str | dict[str, Any]) -> tuple[str, BBO] | None:
 
 
 def parse_bitget_positions(resp: dict[str, Any], symbol: str) -> float:
-    """解析 `/api/v2/mix/position/all-position` 响应为净永续仓位（多正空负）。"""
+    """解析 `/api/v2/mix/position/all-position` 响应为净永续仓位（多正空负，兼容双向与单向 net 模式）。"""
     target = symbol.upper()
     total = 0.0
     for row in resp.get("data") or []:
@@ -143,7 +143,13 @@ def parse_bitget_positions(resp: dict[str, Any], symbol: str) -> float:
             continue
         sz = float(row.get("total", 0.0))
         hold_side = str(row.get("holdSide", "long")).lower()
-        total += sz if hold_side == "long" else -abs(sz)
+        if hold_side == "short":
+            total -= abs(sz)
+        elif hold_side == "long":
+            total += abs(sz)
+        else:
+            # 单向持仓模式（net）：total 本身带符号（或参考 posSide）
+            total += sz
     return total
 
 
@@ -251,6 +257,15 @@ class BitgetFuturesVenue(HedgeVenue):
         with self._lock:
             return self._bbo
 
+    @staticmethod
+    def _check_resp(resp: Any, context: str) -> dict[str, Any]:
+        if not isinstance(resp, dict):
+            raise RuntimeError(f"Bitget {context} non-dict response: {resp!r}")
+        code = str(resp.get("code", ""))
+        if code != "00000":
+            raise RuntimeError(f"Bitget {context} failed: code={code} msg={resp.get('msg', '')}")
+        return resp
+
     def hedge_futures(self, side: str, qty: float, price: float | None = None) -> str:
         if self.dry_run:
             self._dry_seq += 1
@@ -267,7 +282,12 @@ class BitgetFuturesVenue(HedgeVenue):
             self.api_key, self.api_secret, self.passphrase,
             "POST", path, body_str, demo=self.demo,
         )
-        resp = self.pool._request("POST", f"{self.rest_base}{path}", headers=hdrs, body=body_str.encode("utf-8"))
+        resp = self._check_resp(
+            self.pool._request(
+                "POST", f"{self.rest_base}{path}", headers=hdrs, body=body_str.encode("utf-8"), retries=1
+            ),
+            "place-order",
+        )
         data = resp.get("data") or {}
         return str(data.get("orderId", ""))
 
@@ -280,7 +300,9 @@ class BitgetFuturesVenue(HedgeVenue):
             self.api_key, self.api_secret, self.passphrase,
             "GET", path, "", demo=self.demo,
         )
-        resp = self.pool.get_json(f"{self.rest_base}{path}", headers=hdrs)
+        resp = self._check_resp(
+            self.pool.get_json(f"{self.rest_base}{path}", headers=hdrs), "all-position"
+        )
         return parse_bitget_positions(resp, self.symbol)
 
     def hedge_equity(self) -> float:
@@ -292,5 +314,7 @@ class BitgetFuturesVenue(HedgeVenue):
             self.api_key, self.api_secret, self.passphrase,
             "GET", path, "", demo=self.demo,
         )
-        resp = self.pool.get_json(f"{self.rest_base}{path}", headers=hdrs)
+        resp = self._check_resp(
+            self.pool.get_json(f"{self.rest_base}{path}", headers=hdrs), "accounts"
+        )
         return parse_bitget_equity(resp, self.margin_coin)

@@ -153,8 +153,11 @@ def simulate(cfg: SimConfig, policy: Policy) -> SimResult:
             target = plan.target_futures
 
         trade = target - futures_pos
-        F_before, sigma_before = F, sigma
+        futures_pos = target  # 本步调仓完成后再经历下一分钟市场变动
+        F_before = F
         F, sigma = _step(F, sigma, cfg, sm_base, risk, rng)
+        # 在调用 Black-76 定价前截断 sigma，防止负波动率异常崩溃。
+        sigma = min(max(sigma, 0.05), 3.0)
         remaining_tau = max(remaining_tau - cfg.dt, 1e-6)
 
         g_new = black76_greeks(F, cfg.strike, remaining_tau, sigma, cfg.base_rate,
@@ -163,14 +166,11 @@ def simulate(cfg: SimConfig, policy: Policy) -> SimResult:
         d_option = book_new.price - book.price  # USD，已按合约数量缩放
         # 期货 P&L：持仓以标的单位计，因此乘以 dF。
         d_futures = futures_pos * (F - F_before)
-        res.pnl.append(d_option + d_futures - abs(trade) * cfg.forward0 * 0.00001)
-        res.hedge_error.append(book_new.delta - futures_pos)
-        res.net_delta.append(book_new.delta - futures_pos)
+        step_hedge_err = d_option + d_futures
+        res.pnl.append(step_hedge_err - abs(trade) * F_before * 0.00001)
+        res.hedge_error.append(step_hedge_err)
+        res.net_delta.append(book_new.delta + futures_pos)
         res.turnover += abs(trade)
-        futures_pos = target
-
-        # 将 sigma 维持在合理区间内。
-        sigma = min(max(sigma, 0.05), 3.0)
 
     return res
 
@@ -198,17 +198,20 @@ def _step(F: float, sigma: float, cfg: SimConfig, sm: SpotVolModel,
         + risk.futures_sigma * sqdt * z_s + jump
     F_new = F * math.exp(ret)
 
-    vol_shock = sm.vol_drift * cfg.dt \
-        + vol_of_vol * (rho * z_s + math.sqrt(1 - rho * rho) * z_v) * sqdt \
-        + sm.jump_intensity * cfg.dt * sm.jump_mean_frac
+    vol_shock = (
+        sm.vol_drift * cfg.dt
+        + vol_of_vol * (rho * z_s + math.sqrt(1 - rho * rho) * z_v) * sqdt
+    )
     sigma_new = sigma + vol_shock + sm.spot_vol_beta * (F_new - F)
     return F_new, sigma_new
 
 
 def _poisson(rng: random.Random, lam: float) -> int:
-    """适用于小 lambda 的 Knuth 算法（不依赖 numpy）。"""
+    """Knuth 算法（小 lambda）+ 正态近似（大 lambda，防止 exp(-lam) 下溢死循环）。"""
     if lam <= 0:
         return 0
+    if lam > 500.0:
+        return max(0, int(round(rng.gauss(lam, math.sqrt(lam)))))
     limit = math.exp(-lam)
     k, p = 0, 1.0
     while p > limit:

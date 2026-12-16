@@ -15,8 +15,12 @@ namespace mm {
 inline std::string hmac_sha256(std::string_view key, std::string_view msg) {
     unsigned char out[EVP_MAX_MD_SIZE];
     unsigned int len = 0;
-    if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()),
-              reinterpret_cast<const unsigned char*>(msg.data()), msg.size(), out, &len)) {
+    const char empty_k = '\0';
+    const void* key_ptr = key.empty() ? static_cast<const void*>(&empty_k) : static_cast<const void*>(key.data());
+    const unsigned char* msg_ptr = msg.empty() ? reinterpret_cast<const unsigned char*>(&empty_k)
+                                               : reinterpret_cast<const unsigned char*>(msg.data());
+    if (!HMAC(EVP_sha256(), key_ptr, static_cast<int>(key.size()),
+              msg_ptr, msg.size(), out, &len)) {
         return {};
     }
     return std::string(reinterpret_cast<char*>(out), len);

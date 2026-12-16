@@ -207,11 +207,27 @@ class GreeksBook:
         contract_size: float = 1.0,
     ) -> ContractSnapshot:
         """刷新单个合约的 IV 与 Black-76 希腊字母（自动完成币种统一）。"""
+        if forward <= 0.0 or strike <= 0.0 or tau <= 0.0:
+            snap = ContractSnapshot(
+                instrument=instrument,
+                strike=strike,
+                kind=kind,
+                tau=tau,
+                contract_size=contract_size,
+                iv=iv_fallback,
+                mark_usd=0.0,
+                greeks=ZERO_GREEKS,
+            )
+            self.snapshots[instrument] = snap
+            return snap
+
         sigma = iv_fallback
         mark_usd: float | None = None
-        if mid_venue is not None and mid_venue > 0.0 and forward > 0.0:
+        if mid_venue is not None and mid_venue > 0.0:
             mark_usd = venue_price_to_usd(mid_venue, forward, self.settlement)
-            sigma = implied_vol(mark_usd, forward, strike, tau, r, kind)
+            iv_est = implied_vol(mark_usd, forward, strike, tau, r, kind)
+            # 若盘口中间价贴近或低于内在价值导致反推贴边，回退至 iv_fallback 避免希腊字母失真
+            sigma = iv_fallback if (iv_est <= 0.01 + 1e-9 or iv_est >= 5.0 - 1e-9) else iv_est
 
         g = black76_greeks(
             forward=forward,

@@ -40,8 +40,9 @@ public:
     /// Approximate percentile in [0, 100]. Empty samples return 0.
     uint64_t percentile(Stage stage, int pct) const {
         const int s = static_cast<int>(stage);
-        if (n_[s] == 0) return 0;
-        const uint64_t target = (n_[s] * static_cast<uint64_t>(pct) + 99) / 100;
+        if (s < 0 || s >= static_cast<int>(Stage::Count) || n_[s] == 0) return 0;
+        const int clamped = std::clamp(pct, 0, 100);
+        const uint64_t target = (n_[s] * static_cast<uint64_t>(clamped) + 99) / 100;
         uint64_t seen = 0;
         uint64_t span = 1;
         for (int bucket = 0; bucket < kBuckets; ++bucket) {

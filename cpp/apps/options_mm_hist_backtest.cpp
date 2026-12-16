@@ -157,9 +157,10 @@ SplitMetrics compute_split_metrics(const std::vector<double>& eq_series,
 }
 
 ReplayResult run_replay(const std::vector<Bar>& bars, const StratParams& p,
-                        bool record_daily, std::size_t end_idx = 0) {
-    const std::size_t N = (end_idx > 0 && end_idx <= bars.size()) ? end_idx : bars.size();
+                        bool record_daily, std::size_t end_idx = static_cast<std::size_t>(-1)) {
+    const std::size_t N = (end_idx <= bars.size()) ? end_idx : bars.size();
     ReplayResult res{};
+    if (N == 0) return res;
 
     ChainBook<16> book(Settlement::Linear);
     auto init_chain = [&](double f0) {

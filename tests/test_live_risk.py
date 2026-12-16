@@ -56,6 +56,23 @@ class TestRiskGate(unittest.TestCase):
         tripped = gate.on_mid_markout(99.0, t0 + 1_000_000_000)
         self.assertTrue(tripped)
         self.assertTrue(gate.in_cooldown(t0 + 2_000_000_000))
+        self.assertAlmostEqual(gate.size_scale(t0 + 2_000_000_000), 0.5)
+        # 冷却结束后自动恢复 1.0
+        self.assertAlmostEqual(gate.size_scale(t0 + 1_000_000_000_000), 1.0)
+
+    def test_options_markout_does_not_compare_option_vs_spot(self):
+        gate = RiskGate(RiskLimits(
+            markout_window_fills=10, markout_min_fills=2, markout_horizon_secs=1,
+            markout_cooldown_bps=-20.0, markout_cooldown_secs=60, markout_max_trips=2,
+        ))
+        t0 = 1_000_000_000
+        # $250 期权成交，BTC 现货 $46,400，delta=0.5；1.5s 后 BTC 涨 $10，期权涨到 $255（完全对冲）
+        gate.on_fill_markout_contract("BTC-C", Side.BUY, 250.0, 46_400.0, 0.5, t0)
+        gate.on_fill_markout_contract("BTC-C", Side.BUY, 250.0, 46_400.0, 0.5, t0 + 100)
+        tripped = gate.on_options_markout(46_410.0, t0 + 2_000_000_000, lambda _s: 255.0)
+        self.assertFalse(tripped)
+        self.assertFalse(gate.killed)
+        self.assertAlmostEqual(gate.last_markout_mean_bps, 0.0, places=4)
 
 
 if __name__ == "__main__":

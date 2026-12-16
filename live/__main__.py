@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import random
+import signal
 import time
 
 from crypto_options_mm.pricing import black76_greeks
@@ -29,7 +30,6 @@ def run_paper(steps: int, seed: int, logs_dir: str, config_path: str = "") -> No
 
     if config_path:
         cfg = load_config(config_path)
-        cfg.require_live_ready()  # paper 下为 no-op；live 在此 fail-closed 拦截
         settings = build_settings(cfg)
         limits = build_risk_limits(cfg)
         specs = build_specs(cfg)
@@ -91,7 +91,7 @@ def run_paper(steps: int, seed: int, logs_dir: str, config_path: str = "") -> No
     print(f"steps={steps}  settlement={settings.settlement}  contracts={len(specs)}  "
           f"port_delta={pg.delta:+.4f}  port_vega={pg.vega:+.1f}  "
           f"futures_pos={engine.futures_pos:+.4f}  oms_cash={engine.oms.cash:+.2f}  "
-          f"fills={sum(1 for o in engine.oms.orders if o.filled > 0)}  "
+          f"fills={engine.oms.fill_count}  "
           f"halted={engine.halted} {engine.halt_reason}")
 
 
@@ -108,24 +108,49 @@ def run_live(config_path: str, steps: int, interval_ms: int, logs_dir: str, dry_
     journal = Journal(logs_dir, run_name=f"{cfg.venue.replace('+', '_')}_{'dry' if dry_run else 'live'}")
     engine = MmEngine(venue=venue, specs=specs, settings=settings, limits=limits, journal=journal)
 
+    stop_requested = False
+
+    def _on_signal(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+
     venue.connect()
+    executed_steps = 0
+    anchored = False
     try:
-        # 启动对账：拉取现有永续仓位作为基线
+        # 启动对账：实盘先撤残留旧挂单并拉取现有永续仓位作为基线
         if not dry_run:
+            try:
+                venue.cancel_all()
+            except Exception:
+                pass
             engine.futures_pos = venue.futures_position()
-        i = 0
-        while steps <= 0 or i < steps:
-            if venue.underlying_bbo().bid > 0:
-                engine.step()
-            i += 1
-            if steps > 0 and i >= steps:
+        while not stop_requested and (steps <= 0 or executed_steps < steps):
+            u_bbo = venue.underlying_bbo()
+            if u_bbo.bid > 0:
+                if not anchored and not dry_run:
+                    engine.anchor_startup_positions(venue.option_bbo(), u_bbo)
+                    anchored = True
+                engine.step(underlying=u_bbo)
+                executed_steps += 1
+            if stop_requested or (steps > 0 and executed_steps >= steps):
                 break
             time.sleep(max(0.05, interval_ms / 1000.0))
     finally:
+        # 无论正常退出、Ctrl-C、SIGTERM 还是异常崩溃，必撤全部在途期权挂单
+        try:
+            venue.cancel_all()
+        except Exception:
+            pass
         venue.close()
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
 
     pg = engine.portfolio.total
-    print(f"venue={cfg.venue}  dry_run={dry_run}  steps={i}  "
+    print(f"venue={cfg.venue}  dry_run={dry_run}  steps={executed_steps}  "
           f"port_delta={pg.delta:+.4f}  futures_pos={engine.futures_pos:+.4f}  "
           f"halted={engine.halted} {engine.halt_reason}")
 

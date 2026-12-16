@@ -135,9 +135,59 @@ class TestQuote(unittest.TestCase):
     def test_inventory_cap(self):
         g = black76_greeks(100_000, 100_000, 0.1, 0.6)
         eng = QuoteEngine(max_inventory=5.0)
-        q = eng.quote(g, 5.0, SpotVolModel())
-        self.assertEqual(q.ask_size, 0.0)
-        self.assertGreater(q.bid_size, 0.0)
+        ql = eng.quote(g, 5.0, SpotVolModel())
+        self.assertEqual(ql.bid_size, 0.0)
+        self.assertGreater(ql.ask_size, 0.0)
+        qs = eng.quote(g, -5.0, SpotVolModel())
+        self.assertEqual(qs.ask_size, 0.0)
+        self.assertGreater(qs.bid_size, 0.0)
+
+    def test_hedge_tilt_sign_and_zero_variance(self):
+        g = black76_greeks(100_000, 100_000, 30 / 365, 0.6)
+        m = SpotVolModel(spot_vol_beta=0.0, forward=100_000.0)
+        plan = hedge_target(g, m, RiskModel(futures_drift=0.3, futures_sigma=0.6))
+        self.assertLess(plan.shadow_component, 0.0)
+        self.assertGreater(plan.tilt_component, 0.0)
+        self.assertGreater(plan.net_delta_after, 0.0)
+        plan0 = hedge_target(g, m, RiskModel(futures_drift=0.3, futures_sigma=0.0))
+        self.assertTrue(math.isfinite(plan0.target_futures))
+        self.assertEqual(plan0.tilt_component, 0.0)
+
+    def test_expected_residual_vol_includes_jumps(self):
+        m = SpotVolModel(
+            spot_drift=0.0,
+            vol_drift=0.1,
+            spot_vol_beta=-2e-6,
+            forward=100_000.0,
+            dt=1.0,
+            jump_intensity=10.0,
+            jump_mean_frac=-0.01,
+        )
+        self.assertAlmostEqual(
+            m.expected_residual_vol(),
+            0.1 - (-2e-6) * m.expected_df(),
+            places=12,
+        )
+
+    def test_regression_first_diff_shock_and_scaling(self):
+        n = 120
+        opt_delta = [0.5 * math.sin(i / 6.0) for i in range(n)]
+        shock = [1.0 if i >= 60 else 0.0 for i in range(n)]
+        # Regime 0 slope = -1.0, Regime 1 slope = -0.8 on first differences
+        fut_delta = [0.0]
+        for i in range(1, n):
+            slope = -0.8 if shock[i] > 0.5 else -1.0
+            fut_delta.append(fut_delta[-1] + slope * (opt_delta[i] - opt_delta[i - 1]))
+        r = fit_hedge_regression(fut_delta, opt_delta, shock=shock, first_difference=True)
+        self.assertAlmostEqual(r.coef[1], -1.0, places=6)
+        self.assertAlmostEqual(r.coef[3], 0.2, places=6)
+
+        # Ill-scaled regressors (1e-5 vs 1e4) must solve without false singularity
+        X = [[1e-5 * math.sin(i), 1e4 * math.cos(i)] for i in range(1, 50)]
+        y = [3.0 + 1e5 * row[0] - 2e-4 * row[1] for row in X]
+        rs = ols(y, X)
+        self.assertAlmostEqual(rs.coef[1], 1e5, places=3)
+        self.assertAlmostEqual(rs.coef[2], -2e-4, places=7)
 
 
 class TestSimulation(unittest.TestCase):
@@ -153,6 +203,9 @@ class TestSimulation(unittest.TestCase):
         results = {r.policy: r for r in compare(cfg)}
         self.assertLess(results["shadow"].mean_abs_hedge_error,
                         results["delta_only"].mean_abs_hedge_error)
+        # delta_only 净 Delta 应接近 0（非 2*delta）
+        mean_abs_nd = sum(abs(x) for x in results["delta_only"].net_delta) / len(results["delta_only"].net_delta)
+        self.assertLess(mean_abs_nd, 0.05)
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ class Journal:
 
     def persist_state(self, payload: dict[str, Any]) -> None:
         payload = {"saved_utc": datetime.now(timezone.utc).isoformat(), **payload}
-        tmp = self._state_path.with_suffix(".json.tmp")
+        tmp = self._state_path.with_name(f"{self._state_path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         os.replace(tmp, self._state_path)
 

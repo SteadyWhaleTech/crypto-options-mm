@@ -6,6 +6,15 @@
 #   ./scripts/run_binance_live_sim.sh vip0 60           # VIP0 普通户档、运行 60 秒
 set -euo pipefail
 
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_DIR"
+if [[ -f "$REPO_DIR/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$REPO_DIR/.env"
+  set +a
+fi
+
 FEE_TIER="${1:-vip8}"
 DURATION="${2:-0}"
 LOG_FILE="logs/binance_live_sim_${FEE_TIER}.jsonl"
@@ -19,4 +28,5 @@ exec ./cpp/build/options_mm_live \
   --steps 0 \
   --duration-secs "${DURATION}" \
   --report-secs 5 \
+  --mlock \
   --sim-log "${LOG_FILE}"

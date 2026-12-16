@@ -5,7 +5,12 @@ from __future__ import annotations
 import csv
 import datetime
 import math
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from live.http_pool import shared_pool
 
@@ -64,6 +69,6 @@ def fetch_btcusdt_1h(out_csv: Path, start_iso: str = "2025-01-01T00:00:00Z") -> 
 
 
 if __name__ == "__main__":
-    out = Path("data/btcusdt_1h_2025_2026.csv")
+    out = ROOT / "data" / "btcusdt_1h_2025_2026.csv"
     n = fetch_btcusdt_1h(out)
     print(f"Fetched {n} hourly bars -> {out}")

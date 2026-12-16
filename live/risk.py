@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 import math
 from dataclasses import dataclass, field
+from typing import Callable
 
 from .oms import Side
 
@@ -42,11 +44,13 @@ class RiskGate:
     kill_reason: str = ""
     # 每秒笔数滑窗
     _recent: list[int] = field(default_factory=list)
-    # 滚动峰值权益（1 分钟桶，64 桶）
+    # 滚动峰值权益（1 分钟桶，自动清理过期桶防长期内存增长）
     _roll_buckets: dict[int, float] = field(default_factory=dict)
-    # 待成熟 markout
-    _pending_mo: list[tuple[int, Side, float]] = field(default_factory=list)
-    _realized_mo: list[float] = field(default_factory=list)
+    # 待成熟 markout: (mature_ns, instrument, side, fill_px, spot_mid, unit_delta)
+    _pending_mo: deque[tuple[int, str, Side, float, float, float]] = field(
+        default_factory=lambda: deque(maxlen=512)
+    )
+    _realized_mo: deque[float] = field(default_factory=lambda: deque(maxlen=512))
     _mo_count: int = 0
     _markout_trips: int = 0
     _cooldown_until_ns: int = 0
@@ -77,6 +81,10 @@ class RiskGate:
             prev = self._roll_buckets.get(bucket_sec)
             self._roll_buckets[bucket_sec] = equity if prev is None else max(prev, equity)
             min_bucket = bucket_sec - (L.rolling_loss_window_secs + 59) // 60
+            # 清理窗口外过期桶，防止长期运行内存泄漏
+            stale_keys = [b for b in self._roll_buckets if b < min_bucket]
+            for b in stale_keys:
+                del self._roll_buckets[b]
             window_peak = equity
             for b, peak in self._roll_buckets.items():
                 if min_bucket <= b <= bucket_sec and peak > window_peak:
@@ -87,37 +95,67 @@ class RiskGate:
                 return True
         return False
 
-    # ---- 成交 markout 质量冷却（对应 C++ on_fill_markout / on_mid_markout） ----
+    # ---- 成交 markout 质量冷却（对应 C++ on_fill_markout_contract / on_options_markout） ----
 
     def on_fill_markout(self, side: Side, fill_px: float, now_ns: int) -> None:
-        L = self.limits
-        if L.markout_max_trips == 0 or L.markout_min_fills == 0 or fill_px <= 0:
-            return
-        self._pending_mo.append((now_ns + L.markout_horizon_secs * 1_000_000_000, side, fill_px))
+        self.on_fill_markout_contract("", side, fill_px, 0.0, 0.0, now_ns)
 
-    def on_mid_markout(self, mid: float, now_ns: int) -> bool:
-        """用当前中间价结算到期 markout，返回 true 表示刚触发冷却或停机。"""
+    def on_fill_markout_contract(
+        self,
+        instrument: str,
+        side: Side,
+        opt_fill_px_usd: float,
+        spot_mid: float,
+        unit_delta: float,
+        now_ns: int,
+    ) -> None:
+        """按合约记录成交用于 Delta 对冲后真实期权 markout 评估，杜绝权利金与现货价跨量纲误杀。"""
         L = self.limits
-        if L.markout_max_trips == 0 or L.markout_min_fills == 0 or mid <= 0:
+        if (
+            L.markout_max_trips == 0
+            or L.markout_min_fills == 0
+            or not (opt_fill_px_usd > 0.0)
+            or not math.isfinite(opt_fill_px_usd)
+        ):
+            return
+        self._pending_mo.append((
+            now_ns + L.markout_horizon_secs * 1_000_000_000,
+            instrument,
+            side,
+            opt_fill_px_usd,
+            spot_mid,
+            unit_delta,
+        ))
+
+    def _mature_markouts(
+        self,
+        now_ns: int,
+        calc_bps: Callable[[str, Side, float, float, float], float | None],
+    ) -> bool:
+        L = self.limits
+        if L.markout_max_trips == 0 or L.markout_min_fills == 0:
             return False
+        # 冷却结束后自动恢复正常挂单比例
+        if self._cooldown_until_ns > 0 and now_ns >= self._cooldown_until_ns:
+            self._size_scale = 1.0
         matured = False
-        remain: list[tuple[int, Side, float]] = []
-        for mature_ns, side, px in self._pending_mo:
+        remain: deque[tuple[int, str, Side, float, float, float]] = deque(maxlen=512)
+        for mature_ns, inst, side, px, spot_mid, unit_delta in self._pending_mo:
             if mature_ns <= now_ns:
-                mo_bps = side.sign * ((mid - px) / px) * 10_000.0
-                if math.isfinite(mo_bps):
+                mo_bps = calc_bps(inst, side, px, spot_mid, unit_delta)
+                if mo_bps is not None and math.isfinite(mo_bps):
                     self._realized_mo.append(mo_bps)
                     self._mo_count += 1
                     matured = True
             else:
-                remain.append((mature_ns, side, px))
+                remain.append((mature_ns, inst, side, px, spot_mid, unit_delta))
         self._pending_mo = remain
         if not matured or self.in_cooldown(now_ns):
             return False
         n = min(L.markout_window_fills, self._mo_count, len(self._realized_mo))
         if n < L.markout_min_fills:
             return False
-        window = self._realized_mo[-n:]
+        window = list(self._realized_mo)[-n:]
         self.last_markout_mean_bps = sum(window) / n
         if self.last_markout_mean_bps < L.markout_cooldown_bps:
             self._markout_trips += 1
@@ -131,11 +169,52 @@ class RiskGate:
             return True
         return False
 
+    def on_mid_markout(self, mid: float, now_ns: int) -> bool:
+        """兼容单标的入口：仅结算 instrument == '' 的挂起样本。"""
+        if not (mid > 0.0) or not math.isfinite(mid):
+            return False
+
+        def _calc(inst: str, side: Side, px: float, _spot: float, _delta: float) -> float | None:
+            if inst != "":
+                return None
+            return side.sign * ((mid - px) / px) * 10_000.0
+
+        return self._mature_markouts(now_ns, _calc)
+
+    def on_options_markout(
+        self,
+        cur_spot_mid: float,
+        now_ns: int,
+        lookup_opt_mark: Callable[[str], float | None],
+    ) -> bool:
+        """多合约期权真实 markout 结算：扣除已对冲 Delta 腿变动后再相对期权成交价计算 bps。"""
+        def _calc(inst: str, side: Side, px: float, fill_spot: float, unit_delta: float) -> float | None:
+            if not inst:
+                return None
+            cur_opt = lookup_opt_mark(inst)
+            if cur_opt is None or not (cur_opt > 0.0) or not math.isfinite(cur_opt):
+                return None
+            d_opt = cur_opt - px
+            d_hedge = (
+                unit_delta * (cur_spot_mid - fill_spot)
+                if (fill_spot > 0.0 and cur_spot_mid > 0.0)
+                else 0.0
+            )
+            denom = max(px, 1.0)
+            return side.sign * ((d_opt - d_hedge) / denom) * 10_000.0
+
+        return self._mature_markouts(now_ns, _calc)
+
     def in_cooldown(self, now_ns: int) -> bool:
         return self._cooldown_until_ns > now_ns
 
-    def size_scale(self) -> float:
-        return 0.5 if self.in_cooldown(0) else self._size_scale
+    def size_scale(self, now_ns: int = 0) -> float:
+        if now_ns > 0 and self._cooldown_until_ns > 0 and now_ns >= self._cooldown_until_ns:
+            self._size_scale = 1.0
+            return 1.0
+        if now_ns > 0 and self.in_cooldown(now_ns):
+            return 0.5
+        return self._size_scale
 
     # ---- 报单前检查 ----
 

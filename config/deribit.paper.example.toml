@@ -14,7 +14,7 @@ currency = "BTC"
 testnet = true
 
 [quoter]
-base_half_spread = 0.0005       # 期权半价差（BTC 计价）
+base_half_spread = 50.0         # 期权半价差（EngineSettings 内部统一按线性 USD 计价，约 0.0005 BTC @ 100k）
 gamma_risk = 0.0
 vega_risk = 0.0
 inventory_skew = 0.0

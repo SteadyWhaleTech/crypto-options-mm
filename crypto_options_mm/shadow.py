@@ -62,9 +62,8 @@ class SpotVolModel:
         ) * self.forward * self.dt
 
     def expected_residual_vol(self) -> float:
-        """dsigma = beta dF + eps 中的 E[eps]。"""
-        implied_from_spot = self.spot_vol_beta * self.spot_drift * self.forward
-        return (self.vol_drift - implied_from_spot) * self.dt
+        """dsigma = beta dF + eps 中的 E[eps] = vol_drift * dt - beta * E[dF]。"""
+        return self.vol_drift * self.dt - self.spot_vol_beta * self.expected_df()
 
 
 def shadow_delta(greeks: Greeks, model: SpotVolModel) -> float:

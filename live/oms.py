@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -52,14 +53,20 @@ class Oms:
 
     fee_bps: float = 0.0
     max_open: int = 8
-    orders: list[Order] = field(default_factory=list)
     position: float = 0.0
     positions: dict[str, float] = field(default_factory=dict)
     cash: float = 0.0
     fees: float = 0.0
     turnover: float = 0.0
+    fill_count: int = 0
     _next_id: int = 1
+    _active: dict[int, Order] = field(default_factory=dict)
+    _done: deque[Order] = field(default_factory=lambda: deque(maxlen=256))
     _working: dict[tuple[str, Side], int] = field(default_factory=dict)
+
+    @property
+    def orders(self) -> list[Order]:
+        return list(self._active.values()) + list(self._done)
 
     def alloc_id(self) -> int:
         cid = self._next_id
@@ -67,19 +74,25 @@ class Oms:
         return cid
 
     def _find(self, client_id: int) -> Optional[Order]:
-        return next((o for o in self.orders if o.client_id == client_id), None)
+        o = self._active.get(client_id)
+        if o is not None:
+            return o
+        for done_o in reversed(self._done):
+            if done_o.client_id == client_id:
+                return done_o
+        return None
 
     def working(self, side: Side, instrument: str = "") -> Optional[Order]:
         cid = self._working.get((instrument, side))
         if cid is None:
             return None
-        o = self._find(cid)
+        o = self._active.get(cid)
         if o is None or o.state is OrderState.DONE:
             return None
         return o
 
     def open_count(self) -> int:
-        return sum(1 for o in self.orders if o.state is not OrderState.DONE)
+        return len(self._active)
 
     def insert_pending(self, side: Side, price: float, qty: float, client_id: int,
                        exch_id: str = "", instrument: str = "") -> bool:
@@ -87,30 +100,38 @@ class Oms:
             return False
         if self.open_count() >= self.max_open:
             return False
-        self.orders.append(Order(client_id=client_id, side=side, price=price,
-                                 qty=qty, exch_id=exch_id, instrument=instrument))
+        if client_id >= self._next_id:
+            self._next_id = client_id + 1
+        o = Order(client_id=client_id, side=side, price=price,
+                  qty=qty, exch_id=exch_id, instrument=instrument)
+        self._active[client_id] = o
         self._working[(instrument, side)] = client_id
         return True
 
     def mark_live(self, client_id: int) -> bool:
-        o = self._find(client_id)
+        o = self._active.get(client_id)
         if o and o.state is OrderState.PENDING_NEW:
             o.state = OrderState.LIVE
             return True
         return False
 
     def mark_pending_cancel(self, client_id: int) -> bool:
-        o = self._find(client_id)
+        o = self._active.get(client_id)
         if o and o.state in (OrderState.PENDING_NEW, OrderState.LIVE):
             o.state = OrderState.PENDING_CANCEL
             return True
         return False
 
+    def _archive_done(self, o: Order) -> None:
+        o.state = OrderState.DONE
+        self._clear_side_ref(o)
+        self._active.pop(o.client_id, None)
+        self._done.append(o)
+
     def mark_done(self, client_id: int) -> bool:
-        o = self._find(client_id)
+        o = self._active.get(client_id)
         if o:
-            o.state = OrderState.DONE
-            self._clear_side_ref(o)
+            self._archive_done(o)
             return True
         return False
 
@@ -127,7 +148,7 @@ class Oms:
         cum_qty 为交易所口径的累计成交量；重复推送只补差额。
         cash / turnover / fees 统一按线性 USD 计（默认 price_usd = price）。
         """
-        o = self._find(client_id)
+        o = self._active.get(client_id)
         if o is None:
             return 0.0
         delta = max(0.0, cum_qty - o.filled)
@@ -147,13 +168,13 @@ class Oms:
         fill_fee = fee if fee is not None else notional_usd * self.fee_bps / 10_000.0
         o.fee += fill_fee
         self.fees += fill_fee
+        self.fill_count += 1
         if o.filled >= o.qty - 1e-12:
-            o.state = OrderState.DONE
-            self._clear_side_ref(o)
+            self._archive_done(o)
         return delta
 
     def for_each_open(self):
-        for o in self.orders:
+        for o in list(self._active.values()):
             if o.state is not OrderState.DONE:
                 yield o
 
@@ -161,9 +182,11 @@ class Oms:
                      filled: float = 0.0, exch_id: str = "",
                      instrument: str = "") -> bool:
         """从交易所快照恢复挂单；历史 filled 作为基线，不再移动仓位。"""
-        if qty <= 0:
+        if qty <= 0 or filled >= qty - 1e-12:
             return False
-        existing = self._find(client_id)
+        if client_id >= self._next_id:
+            self._next_id = client_id + 1
+        existing = self._active.get(client_id)
         if existing is not None:
             if filled > existing.filled:
                 existing.filled = filled
@@ -172,9 +195,10 @@ class Oms:
             return True
         if self.open_count() >= self.max_open:
             return False
-        self.orders.append(Order(client_id=client_id, side=side, price=price, qty=qty,
-                                 filled=filled, state=OrderState.LIVE, exch_id=exch_id,
-                                 instrument=instrument))
+        o = Order(client_id=client_id, side=side, price=price, qty=qty,
+                  filled=filled, state=OrderState.LIVE, exch_id=exch_id,
+                  instrument=instrument)
+        self._active[client_id] = o
         key = (instrument, side)
         if key not in self._working:
             self._working[key] = client_id

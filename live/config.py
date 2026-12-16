@@ -8,7 +8,10 @@
 from __future__ import annotations
 
 import os
-import tomllib
+try:
+    import tomllib  # Python 3.11+
+except ModuleNotFoundError:  # pragma: no cover
+    import tomli as tomllib  # type: ignore[no-redef]
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,8 +38,11 @@ class Config:
         """live 启动前的硬性检查；不满足直接抛错，绝不静默降级为纸面。"""
         if self.mode != "live":
             return
-        if self.confirm_live != "I_UNDERSTAND":
-            raise RuntimeError("live 模式要求 general.confirm_live = 'I_UNDERSTAND'")
+        confirm = self.confirm_live or os.environ.get("CONFIRM_LIVE", "")
+        if confirm != "I_UNDERSTAND":
+            raise RuntimeError(
+                "live 模式要求 general.confirm_live = 'I_UNDERSTAND' 或环境变量 CONFIRM_LIVE=I_UNDERSTAND"
+            )
         required = self.section("credentials").get("env", [])
         missing = [n for n in required if not os.environ.get(n)]
         if missing:
@@ -90,18 +96,18 @@ def build_settings(cfg: Config):
 
 
 def build_risk_limits(cfg: Config):
-    """把 [risk] 段映射为 RiskLimits。"""
+    """把 [risk] 段映射为 RiskLimits（fail-closed 默认值，缺失字段绝不静默放宽到无穷大）。"""
     from .risk import RiskLimits
 
     r = cfg.section("risk")
     return RiskLimits(
-        max_position=float(r.get("max_position", 1e9)),
-        max_order_qty=float(r.get("max_order_qty", 1e6)),
-        max_notional=float(r.get("max_notional", 1e12)),
+        max_position=float(r.get("max_position", 100.0)),
+        max_order_qty=float(r.get("max_order_qty", 10.0)),
+        max_notional=float(r.get("max_notional", 100_000.0)),
         max_orders_per_sec=int(r.get("max_orders_per_sec", 5)),
         max_price_deviation_bps=float(r.get("max_price_deviation_bps", 50.0)),
         stale_book_ms=int(r.get("stale_book_ms", 2000)),
-        max_loss=float(r.get("max_loss", 0.0)),
+        max_loss=float(r.get("max_loss", 50.0)),
         max_open_orders=int(r.get("max_open_orders", 8)),
         rolling_loss_window_secs=int(r.get("rolling_loss_window_secs", 900)),
         rolling_max_loss=float(r.get("rolling_max_loss", 0.0)),

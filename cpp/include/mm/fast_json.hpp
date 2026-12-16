@@ -50,13 +50,15 @@ inline bool fast_parse_binance_bbo(std::string_view text, SymbolId sym, int64_t 
                         continue;
                     }
                 } else if (key == 'u' || key == 'T' || key == 'E') {
-                    if (v < end && *v == '"') ++v;
+                    const bool quoted = (v < end && *v == '"');
+                    if (quoted) ++v;
                     if (v < end && *v >= '0' && *v <= '9') {
                         uint64_t val = 0;
                         while (v < end && *v >= '0' && *v <= '9') {
                             val = val * 10 + static_cast<uint64_t>(*v - '0');
                             ++v;
                         }
+                        if (quoted && v < end && *v == '"') ++v;
                         if (key == 'u') seq = val;
                         else if (key == 'T' || exch_ms == 0) exch_ms = val;
                         p = v;
@@ -79,7 +81,8 @@ inline bool fast_parse_binance_bbo(std::string_view text, SymbolId sym, int64_t 
     if (!bp || !bq || !ap || !aq) return false;
     out.symbol = sym;
     out.recv_ns = recv_ns;
-    out.exch_ns = exch_ms > 0 ? static_cast<int64_t>(exch_ms) * 1'000'000LL : recv_ns;
+    out.exch_ns = (exch_ms > 0 && exch_ms < 9'000'000'000'000ULL)
+        ? static_cast<int64_t>(exch_ms) * 1'000'000LL : recv_ns;
     out.bid = *bp;
     out.bid_qty = *bq;
     out.ask = *ap;

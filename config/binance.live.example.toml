@@ -18,16 +18,29 @@ settlement = "linear"
 testnet = false                # false=主网（eapi.binance.com + fapi.binance.com）
 
 [quoter]
-# 按主网实盘 BTC-261215-47000-C 盘口（bid=275 / ask=280，1 tick = $5）标定
-base_half_spread = 5.0         # USD 半价差底线（1 tick = $5）
-gamma_risk = 10000.0           # 1DTE ATM gamma≈3e-4 时额外加宽 ~$3
+# 极致优化实盘定价：SVI 无套利曲面 + OKX 跨所微价领先 + 分桶 Gamma/Vega 偏移 + Post-Only 盘口钳制
+base_half_spread = 2.5         # 贴近主网 1-tick ($5) 盘口竞争成交，毒流时由 microprice 自动加宽
+gamma_risk = 8000.0            # 1DTE ATM gamma≈3e-4 时额外加宽 ~$2.4（避免挂太宽零成交）
 vega_risk = 0.0
 inventory_skew = 2.0
 max_inventory = 0.5            # 小资金起步：单合约库存上限 0.5 BTC
 max_size = 0.05
+require_live_option_bbo = true # 未收到该合约真实期权 BBO 前不挂单，杜绝 fallback IV 冷启动被扫
+post_only_bbo_clamp = true     # 强制买单 < live ask 且卖单 > live bid，杜绝穿价
+use_svi_surface = true         # 开启全链 Gatheral SVI 无套利波动率曲面拟合
+svi_blend_weight = 0.45        # SVI 曲面 IV 与单合约反推 IV 融合权重
+use_bucket_risk = true         # 开启期限分桶 Gamma/Vega 限额与被动期权腿对冲偏移
+lead_cancel_bps = 6.0          # OKX SWAP 领先跳动 >= 6bps 立即触发预测性全撤
+
+[finance]
+# 严格按 r_t^net 公式计入闲置资金收益、超额杠杆融资成本与 sum(w_i) <= L_max 硬约束
+account_equity_usd = 10000.0
+r_idle_ann = 0.045             # 闲置 USDT 年化收益 4.5%
+r_margin_ann = 0.10            # 融资年化利率 10%
+max_leverage = 1.50            # 总保证金占用上限 L_max = 1.5x
 
 [shadow]
-spot_vol_beta = -2.36e-6       # 2025 IS 实证估计现货-波动率杠杆系数
+spot_vol_beta = -2.359e-6      # 2025 IS 实证估计现货-波动率杠杆系数
 spot_drift = 0.0
 vol_drift = 0.0
 
@@ -59,3 +72,20 @@ markout_max_trips = 2
 auto_chain = true              # 启动自动拉取 /eapi/v1/exchangeInfo 当周 ATM 附近 6 个活跃合约
 max_contracts = 6
 default_lot = 0.01             # 最小手数起步（0.01 BTC）
+
+[queue]
+# 真实 CLOB 排队位置 + 深度耗尽 + 撤单竞态延迟撮合仿真（仅 --dry-run 生效）
+enabled = true
+order_latency_ms = 15          # 挂单单程网络+撮合延迟（ms）
+cancel_latency_ms = 15         # 撤单单程竞态窗口（ms，窗口内被扫记为有毒成交）
+trade_depletion_ratio = 0.45   # 盘口缩量中主动吃单（队首消耗）比例 alpha_trade
+hidden_depth_per_tick = 1.5    # 盘口后方每偏离 1 tick 的保守前置深度（张）
+
+[mmp]
+# 交易所端做市商保护（MMP）与断线倒计时全撤（仅实盘生效，enabled 需 MM 账号权限）
+enabled = false
+window_ms = 5000
+frozen_ms = 5000
+qty_limit = 2.0
+delta_limit = 1.0
+countdown_cancel_ms = 15000    # 15s 未收到心跳即由交易所强制全撤（Dead-Man's Switch）

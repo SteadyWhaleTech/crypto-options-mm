@@ -230,6 +230,54 @@ class TestCompositeVenueAndConfig(unittest.TestCase):
         self.assertTrue(opt_oid.startswith("binance-dry-"))
         self.assertTrue(perp_oid.startswith("bitget-perp-dry-"))
 
+    def test_bitget_rejects_nonzero_code_and_composite_no_double_equity(self):
+        err_pool = _MockHttpPool([{"code": "40019", "msg": "insufficient balance"}])
+        bg = BitgetFuturesVenue(
+            api_key="k", api_secret="s", passphrase="p",
+            symbol="BTCUSDT", demo=True, dry_run=False, pool=err_pool,
+        )
+        with self.assertRaises(RuntimeError):
+            bg.hedge_futures("SELL", 0.1)
+
+        # CompositeVenue.equity() 只取 Binance 期权腿权益 + Bitget 对冲腿权益，不重复计 fapi
+        bn_pool = _MockHttpPool([{"asset": [{"asset": "USDT", "equity": "3000.0"}]}])
+        bg_pool = _MockHttpPool([{"code": "00000", "data": [{"marginCoin": "USDT", "accountEquity": "2000.0"}]}])
+        comp = CompositeVenue(
+            option_venue=BinanceVenue(api_key="k", api_secret="s", dry_run=False, pool=bn_pool),
+            hedge_venue=BitgetFuturesVenue(
+                api_key="k", api_secret="s", passphrase="p", dry_run=False, pool=bg_pool
+            ),
+        )
+        self.assertAlmostEqual(comp.equity(), 5000.0)
+        self.assertEqual(len(bn_pool.calls), 1)  # 未额外请求 fapi/v2/account
+
+    def test_ws_read_frame_preserves_partial_bytes_across_timeout(self):
+        import socket as _sock
+        from live.ws_client import read_frame
+
+        payload = b'{"e":"bookTicker","b":"250","a":"255"}'
+        raw_frame = bytes([0x81, len(payload)]) + payload
+
+        class _ChunkedSock:
+            def __init__(self, chunks):
+                self._chunks = list(chunks)
+
+            def recv(self, _n):
+                nxt = self._chunks.pop(0)
+                if nxt is None:
+                    raise _sock.timeout("timed out mid-frame")
+                return nxt
+
+        # 拆成两段并在中间注入 socket.timeout，验证持久缓冲不丢字节、不流错位
+        s = _ChunkedSock([raw_frame[:5], None, raw_frame[5:]])
+        buf = bytearray()
+        with self.assertRaises(_sock.timeout):
+            read_frame(s, buf)
+        fin, opcode, got = read_frame(s, buf)
+        self.assertTrue(fin)
+        self.assertEqual(opcode, 0x1)
+        self.assertEqual(got, payload)
+
 
 if __name__ == "__main__":
     unittest.main()

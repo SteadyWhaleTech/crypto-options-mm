@@ -39,15 +39,17 @@ def format_fixed_decimal(d: Decimal) -> str:
 
 
 def round_step_down(qty: float, step: float) -> float:
-    """数量向下取整到 step 的整数倍（被动挂单不超量）。"""
-    if step <= 0.0 or not math.isfinite(qty):
+    """数量向下取整到 step 的整数倍（被动挂单不超量；非正数或非有限值返回 0）。"""
+    if step <= 0.0 or not math.isfinite(qty) or qty <= 0.0:
         return 0.0
-    return float(quantize_decimal_step(abs(qty), step, ROUND_DOWN))
+    return float(quantize_decimal_step(qty, step, ROUND_DOWN))
 
 
 def round_tick(price: float, tick: float, side: str) -> float:
-    """被动取整：BUY 向下贴 tick，SELL 向上贴 tick（保证 post-only 不穿价）。"""
-    if tick <= 0.0 or not math.isfinite(price) or price <= 0.0:
+    """被动取整：BUY 向下贴 tick，SELL 向上贴 tick（保证 post-only 不穿价；非法价格返回 0）。"""
+    if not math.isfinite(price) or price <= 0.0:
+        return 0.0
+    if tick <= 0.0:
         return price
     rounding = ROUND_FLOOR if side.upper() == "BUY" else ROUND_CEILING
     return float(quantize_decimal_step(price, tick, rounding))
@@ -55,10 +57,14 @@ def round_tick(price: float, tick: float, side: str) -> float:
 
 def format_qty(qty: float, step: float) -> str:
     """按 step 向下取整并输出定点数量字符串。"""
-    return format_fixed_decimal(quantize_decimal_step(abs(qty), step, ROUND_DOWN))
+    if not math.isfinite(qty) or qty <= 0.0:
+        return "0"
+    return format_fixed_decimal(quantize_decimal_step(qty, step, ROUND_DOWN))
 
 
 def format_price(price: float, tick: float, side: str) -> str:
     """按 side 被动贴 tick 并输出定点价格字符串。"""
+    if not math.isfinite(price) or price <= 0.0:
+        return "0"
     rounding = ROUND_FLOOR if side.upper() == "BUY" else ROUND_CEILING
     return format_fixed_decimal(quantize_decimal_step(price, tick, rounding))

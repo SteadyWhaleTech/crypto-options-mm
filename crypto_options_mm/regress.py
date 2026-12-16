@@ -67,9 +67,15 @@ def ols(y: Sequence[float], X: Sequence[Row]) -> RegressionResult:
 
 
 def _solve(a: list[list[float]], b: list[float]) -> list[float]:
-    """部分主元高斯消元。"""
+    """列均衡化 + 部分主元高斯消元，避免 Gamma(1e-5) 与 Vega(1e4) 量纲悬殊导致误报奇异。"""
     n = len(b)
-    m = [row[:] + [bi] for row, bi in zip(a, b)]
+    col_scales = [max((abs(a[r][c]) for r in range(n)), default=0.0) for c in range(n)]
+    if any(s == 0.0 for s in col_scales):
+        raise ValueError("singular design matrix")
+    m = [
+        [a[r][c] / col_scales[c] for c in range(n)] + [b[r]]
+        for r in range(n)
+    ]
     for col in range(n):
         piv = max(range(col, n), key=lambda r: abs(m[r][col]))
         if abs(m[piv][col]) < 1e-12:
@@ -85,7 +91,7 @@ def _solve(a: list[list[float]], b: list[float]) -> list[float]:
             if f:
                 for j in range(col, n + 1):
                     m[r][j] -= f * m[col][j]
-    return [m[i][n] for i in range(n)]
+    return [m[i][n] / col_scales[i] for i in range(n)]
 
 
 def fit_hedge_regression(
@@ -109,21 +115,26 @@ def fit_hedge_regression(
         if any(s is None for s in extras):
             raise ValueError("provide all higher-order Greek series or none")
         series.extend(extras)  # type: ignore[arg-type]
-    if shock is not None:
-        series.append(shock)
 
     if any(len(s) != len(futures_delta) for s in series):
         raise ValueError("all series must have equal length")
+    if shock is not None and len(shock) != len(futures_delta):
+        raise ValueError("all series must have equal length")
 
     if first_difference:
+        if len(futures_delta) < 2:
+            raise ValueError("first_difference requires at least 2 observations")
         series = [[s[i] - s[i - 1] for i in range(1, len(s))] for s in series]
+        # 冲击指示变量保持 0/1 状态而非做差分（差分会变成 +1/0/-1 破坏交互项含义）
+        shock_aligned = list(shock[1:]) if shock is not None else None
+    else:
+        shock_aligned = list(shock) if shock is not None else None
 
     y = list(series[0])
     X = [list(s) for s in zip(*series[1:])]
-    if shock is not None:
-        shock_col = len(series) - 2  # X 中冲击变量的列索引（y 之后）
-        greek_cols = [i for i in range(shock_col)]
-        for row in X:
-            s = row[shock_col]
+    if shock_aligned is not None:
+        greek_cols = list(range(len(X[0])))
+        for row, s in zip(X, shock_aligned):
+            row.append(s)
             row.extend(s * row[i] for i in greek_cols)
     return ols(y, X)

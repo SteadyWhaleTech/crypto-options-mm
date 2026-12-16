@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -88,7 +89,11 @@ inline std::string format_fixed(int64_t value, uint32_t decimals) {
 }
 
 inline int64_t f64_to_fixed(double x) {
-    return static_cast<int64_t>(x * static_cast<double>(kScale) + (x >= 0 ? 0.5 : -0.5));
+    if (!std::isfinite(x)) return 0;
+    const double scaled = x * static_cast<double>(kScale);
+    if (scaled >= static_cast<double>(INT64_MAX)) return INT64_MAX;
+    if (scaled <= static_cast<double>(INT64_MIN)) return INT64_MIN;
+    return static_cast<int64_t>(scaled + (scaled >= 0.0 ? 0.5 : -0.5));
 }
 
 inline int64_t floor_to_tick(int64_t px, int64_t tick) {

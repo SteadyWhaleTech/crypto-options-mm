@@ -171,7 +171,17 @@ def generate_chinese_svg(daily_csv: Path, summary_json: Path, out_svg: Path) -> 
 
     bar_x0 = ML + 310
     bar_max_w = 500
-    max_bar_val = max((t["is"]["net_pnl"] + t["oos"]["net_pnl"] + max(0.0, t["is"]["opt_fees"] + t["oos"]["opt_fees"] + t["is"]["fut_fees"] + t["oos"]["fut_fees"])) for t in tiers) * 1.05
+    max_bar_val = max(
+        1.0,
+        max(
+            (
+                abs(t["is"]["net_pnl"] + t["oos"]["net_pnl"])
+                + max(0.0, t["is"]["opt_fees"] + t["oos"]["opt_fees"] + t["is"]["fut_fees"] + t["oos"]["fut_fees"])
+            )
+            for t in tiers
+        )
+        * 1.05,
+    )
     by = P3_Y + 46
     for t in tiers:
         tid = t["id"]
@@ -179,16 +189,17 @@ def generate_chinese_svg(daily_csv: Path, summary_json: Path, out_svg: Path) -> 
         tot_opt = t["is"]["opt_fees"] + t["oos"]["opt_fees"]
         tot_fut = t["is"]["fut_fees"] + t["oos"]["fut_fees"]
         tot_fee = tot_opt + tot_fut
-        w_net = max(4.0, bar_max_w * (tot_net / max_bar_val))
+        net_sign = "+" if tot_net >= 0 else "-"
+        w_net = max(4.0, bar_max_w * (max(0.0, tot_net) / max_bar_val))
         parts.append(f'<text class="legend" x="{ML + 14}" y="{by + 14}" fill="{colors[tid]}">{t["name_zh"]}</text>')
         parts.append(f'<rect x="{bar_x0}" y="{by}" width="{w_net:.1f}" height="18" rx="3" fill="{colors[tid]}" fill-opacity="0.88"/>')
         if tot_fee > 0:
             w_fee = bar_max_w * (tot_fee / max_bar_val)
             parts.append(f'<rect x="{bar_x0 + w_net + 2:.1f}" y="{by}" width="{w_fee:.1f}" height="18" rx="3" fill="#f85149" fill-opacity="0.35" stroke="#f85149" stroke-width="1"/>')
-            fee_txt = f"净收益 +${tot_net:,.0f}（总费耗 -${tot_fee:,.0f}：期权${tot_opt:,.0f} + 永续${tot_fut:,.0f}）"
+            fee_txt = f"净收益 {net_sign}${abs(tot_net):,.0f}（总费耗 -${tot_fee:,.0f}：期权${tot_opt:,.0f} + 永续${tot_fut:,.0f}）"
             tx = bar_x0 + w_net + w_fee + 12
         else:
-            fee_txt = f"净收益 +${tot_net:,.0f}（净返佣 +${-tot_fee:,.0f}：期权返佣${-tot_opt:,.0f} - 永续${tot_fut:,.0f}）"
+            fee_txt = f"净收益 {net_sign}${abs(tot_net):,.0f}（净返佣 +${-tot_fee:,.0f}：期权返佣${-tot_opt:,.0f} - 永续${tot_fut:,.0f}）"
             tx = bar_x0 + w_net + 12
         parts.append(f'<text class="axis" x="{tx:.1f}" y="{by + 13}" fill="#c9d1d9">{fee_txt}</text>')
         by += 30
@@ -210,12 +221,12 @@ def generate_chinese_svg(daily_csv: Path, summary_json: Path, out_svg: Path) -> 
         tid = t["id"]
         vals = [
             t["name_zh"],
-            f'+${im["net_pnl"]:,.0f}',
+            f'{"+" if im["net_pnl"] >= 0 else "-"}${abs(im["net_pnl"]):,.0f}',
             f'{"返佣+$" if im["opt_fees"] < 0 else "-$"}{abs(im["opt_fees"]):,.0f}',
             f'-${im["fut_fees"]:,.0f}',
             f'{im["sharpe"]:+.2f}',
             f'${im["max_dd"]:,.0f}',
-            f'+${om["net_pnl"]:,.0f}',
+            f'{"+" if om["net_pnl"] >= 0 else "-"}${abs(om["net_pnl"]):,.0f}',
             f'{"+$" if om["opt_fees"] < 0 else "-$"}{abs(om["opt_fees"]):,.0f}',
             f'-${om["fut_fees"]:,.0f}',
             f'{om["sharpe"]:+.2f} / ${om["max_dd"]:,.0f}',
@@ -225,9 +236,18 @@ def generate_chinese_svg(daily_csv: Path, summary_json: Path, out_svg: Path) -> 
             parts.append(f'<text class="tbl-v" x="{cx}" y="{ry}"{fill_attr}>{val}</text>')
         ry += 25
 
+    tier_by_id = {t["id"]: t for t in tiers}
+    t_vip0 = tier_by_id.get("vip0", tiers[0])
+    t_mm = tier_by_id.get("mm", tiers[-1])
+    vip0_fee = t_vip0["is"]["opt_fees"] + t_vip0["oos"]["opt_fees"] + t_vip0["is"]["fut_fees"] + t_vip0["oos"]["fut_fees"]
+    mm_fee = t_mm["is"]["opt_fees"] + t_mm["oos"]["opt_fees"] + t_mm["is"]["fut_fees"] + t_mm["oos"]["fut_fees"]
+    vip0_net = t_vip0["is"]["net_pnl"] + t_vip0["oos"]["net_pnl"]
+    mm_net = t_mm["is"]["net_pnl"] + t_mm["oos"]["net_pnl"]
+    lift_pct = ((mm_net - vip0_net) / abs(vip0_net) * 100.0) if abs(vip0_net) > 1e-6 else 0.0
+    mm_fee_desc = f"净赚返佣 +${-mm_fee:,.0f}" if mm_fee < 0 else f"净费用 -${mm_fee:,.0f}"
     parts.append(
         f'<text class="axis" x="{ML + 14}" y="{TBL_Y + 170}">'
-        f'说明：4 档费率采用相同 2025 样本内标定策略（每拍 C++20 热路径 p50={tiers[0]["p50_ns"]} ns），VIP 0 两年总费用摩擦高达 $65,267，而 MM 返佣档净赚返佣 +$4,741（净收益提升 +34%）。</text>'
+        f'说明：4 档费率采用相同 2025 样本内标定策略（每拍 C++20 热路径 p50={tiers[0]["p50_ns"]} ns），VIP 0 两年总费用摩擦 ${vip0_fee:,.0f}，而 MM 返佣档{mm_fee_desc}（净收益相对 VIP 0 变化 {lift_pct:+.1f}%）。</text>'
     )
     parts.append("</svg>")
 

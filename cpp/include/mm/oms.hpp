@@ -104,6 +104,17 @@ public:
         return false;
     }
 
+    /// 原地改单本地状态同步（用于支持 native amend 的交易所，如 OKX amend-batch-orders）。
+    bool amend_local(ClientId id, Px new_price, Qty new_qty) {
+        Order* order = find(id);
+        if (!order || order->state == OrderState::Done) return false;
+        if (new_qty.v <= order->filled.v) return false;
+        order->price = new_price;
+        order->qty = new_qty;
+        notify(*order);
+        return true;
+    }
+
     template <typename Fn>
     void for_each_open(Fn&& fn) {
         for (Slot& slot : slots_) {

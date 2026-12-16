@@ -40,15 +40,29 @@ def build_limit_payload(
     label: str = "options-mm",
     post_only: bool = True,
 ) -> dict[str, Any]:
-    """组装 /private/buy|sell 的 post-only limit 报文（价格/数量由调用方贴 tick/step）。"""
+    """组装 Deribit JSON-RPC 2.0 `/private/buy|sell` 的 post-only limit 参数（价格/数量由调用方贴 tick/step）。"""
+    side_l = side.lower()
+    if side_l not in ("buy", "sell"):
+        raise ValueError(f"invalid Deribit side: {side!r} (expected 'buy' or 'sell')")
     return {
         "instrument_name": instrument,
+        "side": side_l,
         "amount": amount,
         "price": price,
         "type": "limit",
         "post_only": post_only,
         "time_in_force": "good_til_cancelled",
         "label": label,
+    }
+
+
+def build_jsonrpc_request(method: str, params: dict[str, Any], req_id: int = 1) -> dict[str, Any]:
+    """封装 Deribit v2 标准 JSON-RPC 2.0 请求信封。"""
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": method.lstrip("/"),
+        "params": params,
     }
 
 

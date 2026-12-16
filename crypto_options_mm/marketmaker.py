@@ -68,13 +68,13 @@ class QuoteEngine:
         bid = mid - half
         ask = mid + half
 
-        # 达到 max_inventory 上限：超出后只报减少库存的一侧。
+        # 达到 max_inventory 上限：多头上限停买保留卖，空头上限停卖保留买。
         bid_size = self.max_size
         ask_size = self.max_size
         if inventory >= self.max_inventory:
-            ask_size = 0.0
-        elif inventory <= -self.max_inventory:
             bid_size = 0.0
+        elif inventory <= -self.max_inventory:
+            ask_size = 0.0
 
         return Quote(bid, ask, mid, bid_size, ask_size, skew, half)
 

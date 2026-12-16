@@ -5,3 +5,5 @@ logs/
 *.tmp
 .env
 cpp/build/
+
+.workbuddy-ai/

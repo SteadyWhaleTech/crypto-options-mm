@@ -61,12 +61,15 @@ inline bool fast_parse_okx_bbo(std::string_view text,
         return true;
     }
 
-    // 2) bbo-tbt 频道：bids:[["px","sz",...]] / asks:[["px","sz",...]]
+    // 2) bbo-tbt 频道：bids:[["px","sz",...]] / asks:[["px","sz",...]]（检查空数组 [] 防越界跨字段读取）
     auto find_first_level_px = [&](std::string_view key) -> std::string_view {
         const std::size_t pos = text.find(key, data_pos);
         if (pos == std::string_view::npos) return {};
-        const std::size_t q1 = text.find('"', pos + key.size());
-        if (q1 == std::string_view::npos) return {};
+        const std::size_t lb = text.find('[', pos + key.size());
+        if (lb == std::string_view::npos) return {};
+        const std::size_t rb = text.find(']', lb + 1);
+        const std::size_t q1 = text.find('"', lb + 1);
+        if (q1 == std::string_view::npos || (rb != std::string_view::npos && q1 > rb)) return {};
         const std::size_t q2 = text.find('"', q1 + 1);
         if (q2 == std::string_view::npos) return {};
         return text.substr(q1 + 1, q2 - q1 - 1);
@@ -84,31 +87,123 @@ inline bool fast_parse_okx_bbo(std::string_view text,
     return true;
 }
 
-/// 解析 OKX `/api/v5/account/positions` JSON 中指定 instId 的净仓位（pos 带符号）。
-inline double parse_okx_position_amt(std::string_view json, std::string_view inst_id) noexcept {
+/// 解析 OKX `/api/v5/account/positions` JSON 中指定 instId 的净仓位（考虑 posSide=short 符号与 ctVal 换算为标的币数）。
+inline double parse_okx_position_amt(std::string_view json, std::string_view inst_id,
+                                     double ct_val = 1.0) noexcept {
     double total = 0.0;
     const std::string needle = "\"instId\":\"" + std::string(inst_id) + "\"";
     std::size_t pos = 0;
+    auto get_str = [](std::string_view obj, std::string_view key) -> std::string_view {
+        const std::size_t k = obj.find(key);
+        if (k == std::string_view::npos) return {};
+        std::size_t i = k + key.size();
+        while (i < obj.size() && (obj[i] == ' ' || obj[i] == ':' || obj[i] == '\t')) ++i;
+        if (i >= obj.size() || obj[i] != '"') return {};
+        ++i;
+        const std::size_t e = obj.find('"', i);
+        return e == std::string_view::npos ? std::string_view{} : obj.substr(i, e - i);
+    };
     while ((pos = json.find(needle, pos)) != std::string_view::npos) {
         const std::size_t obj_start = json.rfind('{', pos);
         const std::size_t obj_end = json.find('}', pos);
         if (obj_start == std::string_view::npos || obj_end == std::string_view::npos) break;
         const std::string_view obj = json.substr(obj_start, obj_end - obj_start + 1);
-        const std::size_t k = obj.find("\"pos\"");
-        if (k != std::string_view::npos) {
-            const std::size_t q1 = obj.find('"', k + 5);
-            if (q1 != std::string_view::npos) {
-                const std::size_t q2 = obj.find('"', q1 + 1);
-                if (q2 != std::string_view::npos) {
-                    if (auto q = mm::parse_fixed(obj.substr(q1 + 1, q2 - q1 - 1))) {
-                        total += static_cast<double>(*q) / static_cast<double>(mm::kScale);
-                    }
-                }
-            }
+        if (auto q = mm::parse_fixed(get_str(obj, "\"pos\""))) {
+            double v = static_cast<double>(*q) / static_cast<double>(mm::kScale);
+            if (get_str(obj, "\"posSide\"") == "short") v = -std::fabs(v);
+            total += v * ct_val;
         }
         pos = obj_end + 1;
     }
     return total;
+}
+
+/// 校验 OKX V5 JSON 业务返回码（HTTP 200 下需 code=="0" 且数据项无非 "0" 的 sCode）。
+inline bool okx_response_ok(std::string_view body) noexcept {
+    if (body.find("\"code\":\"0\"") == std::string_view::npos) return false;
+    std::size_t pos = 0;
+    while ((pos = body.find("\"sCode\"", pos)) != std::string_view::npos) {
+        std::size_t i = pos + 7;
+        while (i < body.size() && (body[i] == ' ' || body[i] == ':' || body[i] == '\t')) ++i;
+        if (i < body.size() && body[i] == '"') {
+            ++i;
+            const std::size_t e = body.find('"', i);
+            if (e != std::string_view::npos && body.substr(i, e - i) != "0") return false;
+        }
+        pos += 7;
+    }
+    return true;
+}
+
+// ---------- 纯函数：OKX V5 批量挂单/原地改单/批量撤单与 MMP 负载构造 ----------
+
+inline std::string fmt_okx_num(double v, int decimals = 6) {
+    if (!std::isfinite(v) || std::fabs(v) < 1e-12) return "0";
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*f", decimals, v);
+    std::string s(buf);
+    if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+    }
+    return (s.empty() || s == "-0") ? "0" : s;
+}
+
+/// 构造 OKX V5 `POST /api/v5/trade/batch-orders` JSON 数组（单批最多 20 笔）。
+inline std::string build_okx_batch_orders_json(const BatchOrderItem* items, std::size_t n, bool use_mmp) {
+    const std::string ord_type = use_mmp ? "mmp_and_post_only" : "post_only";
+    std::string out = "[";
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i > 0) out += ',';
+        const auto& it = items[i];
+        out += "{\"instId\":\"";
+        out.append(it.symbol_view());
+        out += "\",\"tdMode\":\"cross\",\"side\":\"";
+        out += (it.side() == mm::Side::Buy ? "buy" : "sell");
+        out += "\",\"ordType\":\"" + ord_type +
+               "\",\"px\":\"" + fmt_okx_num(it.price, 4) +
+               "\",\"sz\":\"" + fmt_okx_num(it.qty, 4) +
+               "\",\"clOrdId\":\"" + it.cid.wire() + "\"}";
+    }
+    out += ']';
+    return out;
+}
+
+/// 构造 OKX V5 `POST /api/v5/trade/amend-batch-orders` 原地批量改单 JSON（单批最多 20 笔，同价减量保留排队）。
+inline std::string build_okx_batch_amend_json(const BatchOrderItem* items, std::size_t n) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i > 0) out += ',';
+        const auto& it = items[i];
+        out += "{\"instId\":\"";
+        out.append(it.symbol_view());
+        out += "\",\"clOrdId\":\"" + it.cid.wire() +
+               "\",\"newPx\":\"" + fmt_okx_num(it.price, 4) +
+               "\",\"newSz\":\"" + fmt_okx_num(it.qty, 4) + "\"}";
+    }
+    out += ']';
+    return out;
+}
+
+/// 构造 OKX V5 `POST /api/v5/trade/cancel-batch-orders` JSON 数组（单批最多 20 笔）。
+inline std::string build_okx_batch_cancel_json(const BatchCancelItem* items, std::size_t n) {
+    std::string out = "[";
+    for (std::size_t i = 0; i < n; ++i) {
+        if (i > 0) out += ',';
+        out += "{\"instId\":\"";
+        out.append(items[i].symbol_view());
+        out += "\",\"clOrdId\":\"" + items[i].cid.wire() + "\"}";
+    }
+    out += ']';
+    return out;
+}
+
+/// 构造 OKX V5 `POST /api/v5/account/mmp-config` 做市商保护配置 JSON。
+inline std::string build_okx_mmp_config_json(std::string_view inst_family, const MmpConfig& mmp) {
+    return "{\"instFamily\":\"" + std::string(inst_family) +
+           "\",\"timeInterval\":\"" + std::to_string(std::max<int64_t>(0, mmp.window_ms)) +
+           "\",\"frozenInterval\":\"" + std::to_string(std::max<int64_t>(0, mmp.frozen_ms)) +
+           "\",\"qtyLimit\":\"" + fmt_okx_num(mmp.qty_limit, 4) + "\"}";
 }
 
 // ---------- 纯函数：OKX V5 签名与请求头 ----------
@@ -146,6 +241,7 @@ struct OkxConfig {
     std::string passphrase;
     std::string inst_family = "BTC-USD";
     std::string hedge_symbol = "BTC-USDT-SWAP";
+    double hedge_ct_val = 0.01;  // OKX BTC-USDT-SWAP 每张合约面值 = 0.01 BTC（防止 100x 对冲偏差）
     bool demo = true;
     bool dry_run = true;
     bool use_mmp = false;  // true 时报单用 mmp_and_post_only
@@ -163,10 +259,21 @@ public:
     std::string subscribe_payload(const std::vector<std::string>& option_symbols) const;
     double fetch_futures_position() const;
 
+    bool supports_native_amend() const noexcept override { return true; }
+
     bool place_option_post_only(int contract_idx, std::string_view symbol,
                                 mm::Side side, double price_venue, double qty,
                                 mm::ClientId cid) override;
+    bool amend_option_quote(int contract_idx, std::string_view symbol,
+                            mm::Side side, double new_price_venue, double new_qty,
+                            mm::ClientId cid) override;
     bool cancel_option(int contract_idx, std::string_view symbol, mm::ClientId cid) override;
+    bool place_batch_options(const BatchOrderItem* items, std::size_t n) override;
+    bool amend_batch_options(const BatchOrderItem* items, std::size_t n) override;
+    bool cancel_batch_options(const BatchCancelItem* items, std::size_t n) override;
+    bool configure_mmp(const MmpConfig& mmp) override;
+    bool reset_mmp() override;
+    bool send_countdown_heartbeat(int64_t countdown_ms) override;
     void cancel_all_options() override;
     bool hedge_futures(mm::Side side, double qty, double ref_price) override;
 

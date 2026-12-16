@@ -90,10 +90,10 @@ def hedge_target(
 
     shadow = -hedge_delta(greeks, spot_model)  # 抵消账簿的期货持仓
     var = risk.effective_variance(1.0)  # 含跳跃的年化方差
-    # 预期收益倾斜，按希腊字母基础对冲的比例计。正漂移 → 期货略多于纯 Delta
-    # 对冲 → 留下正的净 Delta。
-    tilt_fraction = risk.futures_drift / (risk.risk_aversion * var)
-    tilt = shadow * tilt_fraction
+    # 预期收益倾斜，按希腊字母基础对冲规模计。正漂移 → 向上倾斜期货目标仓位，
+    # 留下正的净 Delta（与 shadow 正负号解耦），与 C++ shadow_hedge.hpp 保持一致。
+    tilt_fraction = (risk.futures_drift / (risk.risk_aversion * var)) if var > 0.0 else 0.0
+    tilt = abs(shadow) * tilt_fraction
     target = shadow + tilt
 
     return HedgePlan(target, shadow, tilt, 0.0, target)

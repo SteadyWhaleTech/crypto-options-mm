@@ -49,7 +49,8 @@ bool BitgetMixHedgeClient::hedge_futures(mm::Side side, double qty) {
         cfg_.api_key, cfg_.api_secret, cfg_.passphrase,
         "POST", path, body, cfg_.demo, ts);
     const auto resp = mm::https_request("POST", "https://api.bitget.com" + path, hdrs, body);
-    return resp.ok();
+    // Bitget V2 业务拒单仍返回 HTTP 200，必须校验 "code":"00000"
+    return resp.ok() && resp.body.find("\"code\":\"00000\"") != std::string::npos;
 }
 
 double BitgetMixHedgeClient::fetch_futures_position() const {
@@ -113,7 +114,7 @@ std::vector<InstrumentSpec> parse_eapi_exchange_info_cpp(
         while (i < obj.size() && (obj[i] == ' ' || obj[i] == ':' || obj[i] == '\t' || obj[i] == '"')) ++i;
         std::size_t e = i;
         while (e < obj.size() && (std::isdigit(static_cast<unsigned char>(obj[e])) ||
-                                  obj[e] == '.' || obj[e] == '-' || obj[e] == 'e' || obj[e] == 'E')) {
+                                  obj[e] == '.' || obj[e] == '-' || obj[e] == '+' || obj[e] == 'e' || obj[e] == 'E')) {
             ++e;
         }
         const std::string s(obj.substr(i, e - i));
@@ -124,7 +125,7 @@ std::vector<InstrumentSpec> parse_eapi_exchange_info_cpp(
     if (lb == std::string_view::npos) return {};
     int64_t nearest_expiry = 0;
 
-    // 顺序单遍扫描 "optionSymbols":[ {...}, {...} ] 顶层对象，不依赖字段先后顺序（filters 在 underlying 前也能正确解析）
+    // 顺序单遍扫描 "optionSymbols":[ {...}, {...} ] 顶层对象，正确处理转义反斜杠与 status 过滤
     std::size_t i = lb + 1;
     while (i < json.size()) {
         while (i < json.size() && json[i] != '{' && json[i] != ']') ++i;
@@ -132,9 +133,15 @@ std::vector<InstrumentSpec> parse_eapi_exchange_info_cpp(
         const std::size_t obj_start = i;
         int depth = 0;
         bool in_str = false;
+        bool escaped = false;
         for (; i < json.size(); ++i) {
-            if (json[i] == '"' && (i == 0 || json[i - 1] != '\\')) in_str = !in_str;
-            if (in_str) continue;
+            if (in_str) {
+                if (escaped) escaped = false;
+                else if (json[i] == '\\') escaped = true;
+                else if (json[i] == '"') in_str = false;
+                continue;
+            }
+            if (json[i] == '"') { in_str = true; continue; }
             if (json[i] == '{') ++depth;
             else if (json[i] == '}') {
                 --depth;
@@ -143,6 +150,8 @@ std::vector<InstrumentSpec> parse_eapi_exchange_info_cpp(
         }
         const std::string_view obj = json.substr(obj_start, i - obj_start);
         if (get_str(obj, "\"underlying\"") != underlying) continue;
+        const auto status_s = get_str(obj, "\"status\"");
+        if (!status_s.empty() && status_s != "TRADING") continue;
 
         const auto sym = get_str(obj, "\"symbol\"");
         const auto side_s = get_str(obj, "\"side\"");
@@ -155,6 +164,7 @@ std::vector<InstrumentSpec> parse_eapi_exchange_info_cpp(
         sp.set_symbol(sym);
         sp.strike = strike;
         sp.kind = (side_s == "PUT") ? OptionKind::Put : OptionKind::Call;
+        sp.expiry_ms = exp_ms;
         sp.tau = static_cast<double>(exp_ms - now_ms) / (365.0 * 24.0 * 3600.0 * 1000.0);
         sp.iv_fallback = iv_fallback;
         const double tick = get_num(obj, "\"tickSize\"");
@@ -254,6 +264,7 @@ bool BinanceEapiFapiExecution::place_option_post_only(int, std::string_view symb
         "symbol=" + std::string(symbol) +
         "&side=" + (side == mm::Side::Buy ? "BUY" : "SELL") +
         "&type=LIMIT&timeInForce=GTC&postOnly=true" +
+        (cfg_.use_mmp ? std::string("&isMmp=true") : std::string{}) +
         "&quantity=" + fmt_fixed(qty, 4) +
         "&price=" + fmt_fixed(price_venue, 4) +
         "&clientOrderId=" + cid.wire() +
@@ -274,6 +285,99 @@ bool BinanceEapiFapiExecution::cancel_option(int, std::string_view symbol, mm::C
     return resp.ok();
 }
 
+bool BinanceEapiFapiExecution::place_batch_options(const BatchOrderItem* items, std::size_t n) {
+    if (cfg_.dry_run || !items || n == 0) return true;
+    bool all_ok = true;
+    // Binance eapi/v1/batchOrders 单次最多 5 笔，自动分片批量提交
+    for (std::size_t off = 0; off < n; off += 5) {
+        const std::size_t cnt = std::min<std::size_t>(5, n - off);
+        const std::string arr_json = build_binance_batch_orders_json(items + off, cnt, cfg_.use_mmp);
+        const std::string q =
+            "orders=" + url_encode_query_val(arr_json) +
+            "&recvWindow=5000&timestamp=" + std::to_string(now_ms());
+        const std::string url = eapi_rest() + "/eapi/v1/batchOrders?" + sign_binance_query(q, cfg_.api_secret);
+        const auto resp = mm::https_request("POST", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");
+        // Binance batchOrders 单笔拒单在 HTTP 200 JSON 数组中返回 "code":-xxxx
+        all_ok = all_ok && resp.ok() && (resp.body.find("\"code\":-") == std::string::npos);
+    }
+    return all_ok;
+}
+
+bool BinanceEapiFapiExecution::cancel_batch_options(const BatchCancelItem* items, std::size_t n) {
+    if (cfg_.dry_run || !items || n == 0) return true;
+    bool all_ok = true;
+    // 按 symbol 分组调用 DELETE /eapi/v1/batchOrders（每批最多 5 笔 clientOrderIds，不截断大批量）
+    std::vector<uint8_t> visited(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (visited[i]) continue;
+        const std::string_view sym = items[i].symbol_view();
+        std::vector<std::string> cids;
+        for (std::size_t j = i; j < n; ++j) {
+            if (!visited[j] && items[j].symbol_view() == sym) {
+                visited[j] = 1;
+                cids.push_back(items[j].cid.wire());
+            }
+        }
+        for (std::size_t off = 0; off < cids.size(); off += 5) {
+            const std::size_t cnt = std::min<std::size_t>(5, cids.size() - off);
+            std::string cid_json = "[";
+            for (std::size_t k = 0; k < cnt; ++k) {
+                if (k > 0) cid_json += ',';
+                cid_json += '"' + cids[off + k] + '"';
+            }
+            cid_json += ']';
+            const std::string q =
+                "symbol=" + std::string(sym) +
+                "&clientOrderIds=" + url_encode_query_val(cid_json) +
+                "&recvWindow=5000&timestamp=" + std::to_string(now_ms());
+            const std::string url = eapi_rest() + "/eapi/v1/batchOrders?" + sign_binance_query(q, cfg_.api_secret);
+            const auto resp = mm::https_request("DELETE", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");
+            all_ok = all_ok && resp.ok() && (resp.body.find("\"code\":-") == std::string::npos);
+        }
+    }
+    return all_ok;
+}
+
+bool BinanceEapiFapiExecution::amend_batch_options(const BatchOrderItem* items, std::size_t n) {
+    if (cfg_.dry_run || !items || n == 0) return true;
+    // Binance eapi 无单步原地改单：仅在全部旧单撤单成功后以新后缀 clientOrderId 批量挂新单，防止重复 cid 冲突
+    std::vector<BatchCancelItem> cancels(n);
+    std::vector<BatchOrderItem> replacements(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        cancels[i].contract_idx = items[i].contract_idx;
+        cancels[i].cid = items[i].cid;
+        cancels[i].set_symbol(items[i].symbol_view());
+        replacements[i] = items[i];
+        replacements[i].cid = mm::ClientId{items[i].cid.v ^ 0x800000000000ULL};
+    }
+    if (!cancel_batch_options(cancels.data(), n)) return false;
+    return place_batch_options(replacements.data(), n);
+}
+
+bool BinanceEapiFapiExecution::configure_mmp(const MmpConfig& mmp) {
+    if (cfg_.dry_run || !mmp.enabled || cfg_.api_key.empty()) return true;
+    const std::string q = build_binance_mmp_set_query(cfg_.underlying, mmp, now_ms());
+    const std::string url = eapi_rest() + "/eapi/v1/mmpSet?" + sign_binance_query(q, cfg_.api_secret);
+    const auto resp = mm::https_request("POST", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");
+    return resp.ok();
+}
+
+bool BinanceEapiFapiExecution::reset_mmp() {
+    if (cfg_.dry_run || cfg_.api_key.empty()) return true;
+    const std::string q = "underlying=" + cfg_.underlying + "&recvWindow=5000&timestamp=" + std::to_string(now_ms());
+    const std::string url = eapi_rest() + "/eapi/v1/mmpReset?" + sign_binance_query(q, cfg_.api_secret);
+    const auto resp = mm::https_request("POST", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");
+    return resp.ok();
+}
+
+bool BinanceEapiFapiExecution::send_countdown_heartbeat(int64_t countdown_ms) {
+    if (cfg_.dry_run || cfg_.api_key.empty() || countdown_ms <= 0) return true;
+    const std::string q = build_binance_countdown_query(cfg_.underlying, countdown_ms, now_ms());
+    const std::string url = eapi_rest() + "/eapi/v1/countdownCancelAll?" + sign_binance_query(q, cfg_.api_secret);
+    const auto resp = mm::https_request("POST", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");
+    return resp.ok();
+}
+
 void BinanceEapiFapiExecution::cancel_all_options() {
     if (cfg_.dry_run) return;
     const std::string q =
@@ -284,12 +388,19 @@ void BinanceEapiFapiExecution::cancel_all_options() {
     (void)mm::https_request("DELETE", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");
 }
 
-bool BinanceEapiFapiExecution::hedge_futures(mm::Side side, double qty, double) {
+bool BinanceEapiFapiExecution::hedge_futures(mm::Side side, double qty, double ref_price) {
     if (cfg_.dry_run) return true;
+    // 按 Binance fapi stepSize（BTCUSDT 默认 0.001）向下取整并校验最小名义金额，避免 -1111 精度拒单
+    const double step = cfg_.fapi_step_size > 0.0 ? cfg_.fapi_step_size : 0.001;
+    const double q_round = std::floor(qty / step + 1e-12) * step;
+    if (q_round < step) return false;
+    if (ref_price > 0.0 && cfg_.fapi_min_notional > 0.0 && q_round * ref_price < cfg_.fapi_min_notional) {
+        return false;
+    }
     const std::string q =
         "symbol=" + cfg_.underlying +
         "&side=" + (side == mm::Side::Buy ? "BUY" : "SELL") +
-        "&type=MARKET&quantity=" + fmt_fixed(qty, 4) +
+        "&type=MARKET&quantity=" + fmt_fixed(q_round, 6) +
         "&recvWindow=5000&timestamp=" + std::to_string(now_ms());
     const std::string url = fapi_rest() + "/fapi/v1/order?" + sign_binance_query(q, cfg_.api_secret);
     const auto resp = mm::https_request("POST", url, {{"X-MBX-APIKEY", cfg_.api_key}}, "");

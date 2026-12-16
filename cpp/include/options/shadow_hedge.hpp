@@ -22,8 +22,7 @@ struct SpotVolModel {
         return (spot_drift + jump_intensity * jump_mean_frac) * forward * dt;
     }
     constexpr double expected_residual_vol() const noexcept {
-        const double implied_from_spot = spot_vol_beta * spot_drift * forward;
-        return (vol_drift - implied_from_spot) * dt;
+        return vol_drift * dt - spot_vol_beta * expected_df();
     }
 };
 
@@ -76,7 +75,8 @@ inline HedgePlan hedge_target(const Greeks& port_greeks,
     const double var = rm.effective_variance(1.0);
     const double tilt_frac = (rm.risk_aversion > 0.0 && var > 0.0)
         ? rm.futures_drift / (rm.risk_aversion * var) : 0.0;
-    const double tilt = shadow * tilt_frac;
+    // 正漂移 -> 向上倾斜期货目标仓位（保留正净 Delta），与 shadow 正负号解耦
+    const double tilt = std::fabs(shadow) * tilt_frac;
     const double target = shadow + tilt;
     return HedgePlan{target, shadow, tilt, 0.0, target};
 }
@@ -121,8 +121,9 @@ struct QuoteEngine {
         const double mid = g.price + skew;
         double bid_sz = max_size;
         double ask_sz = max_size;
-        if (inventory >= max_inventory) ask_sz = 0.0;
-        else if (inventory <= -max_inventory) bid_sz = 0.0;
+        // inventory > 0 表示多头：触及上限应停止继续买入（bid_sz=0），保留卖出减仓侧；空头反之
+        if (inventory >= max_inventory) bid_sz = 0.0;
+        else if (inventory <= -max_inventory) ask_sz = 0.0;
         return Quote{mid - half, mid + half, mid, bid_sz, ask_sz, skew, half};
     }
 };

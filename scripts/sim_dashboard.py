@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
-import json
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.plot_live_sim_zh import compute_live_metrics, load_tier_series
 
 TIERS = [
     ("vip0", "VIP 0 普通户 (+3.0/5.5bps)"),
@@ -14,24 +20,28 @@ TIERS = [
 
 
 def main() -> None:
-    print(f"{'费率档位':<28} | {'时长':>6} | {'BTC现价':>9} | {'行情(期权)':>12} | {'成交':>4} | {'跳动全撤':>6} | {'组合Delta':>9} | {'永续仓位':>8} | {'净费/返佣':>9} | {'仿真MTM':>9} | {'p50/p99(ns)':>13}")
-    print("-" * 145)
+    print(f"{'费率档位':<28} | {'状态':<8} | {'时长':>7} | {'BTC现价':>9} | {'行情(期权/OKX)':>18} | {'成交(排/扫/竞)':>16} | {'批(省)':>10} | {'SVI_RMSE':>8} | {'净费/返佣':>9} | {'仿真MTM':>9} | {'p50/p99(ns)':>13}")
+    print("-" * 176)
     for tid, label in TIERS:
-        p = Path(f"logs/binance_live_sim_{tid}.jsonl")
-        if not p.exists():
-            print(f"{label:<28} | 未启动")
+        ser, mtime = load_tier_series(tid)
+        if not ser:
+            print(f"{label:<28} | 未启动/等待首帧")
             continue
-        lines = [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        if not lines:
-            print(f"{label:<28} | 等待首帧...")
-            continue
-        d = json.loads(lines[-1])
-        ev = f"{d['events']}({d['opt_events']})"
-        lat = f"{d['p50_ns']}/{d['p99_ns']}"
+        m = compute_live_metrics(ser, mtime)
+        if m["stale"]:
+            st = f"停更{int(m['age_s'])}s"
+        elif m["halted"]:
+            st = "已熔断"
+        else:
+            st = "运行中"
+        ev = f"{m['events']}({m['opt_events']}/{m['ref_events']})"
+        fills_s = f"{m['fills']}({m['q_passive']}/{m['q_sweep']}/{m['q_race']})"
+        bat = f"{m['batches']}({m['coalesced']})"
+        lat = f"{m['p50_ns']}/{m['p99_ns']}"
         print(
-            f"{label:<28} | {d['elapsed_s']:5.1f}s | {d['btc_mid']:9.2f} | {ev:>12} | "
-            f"{d['fills']:4d} | {d['cancel_on_move']:6d} | {d['port_delta']:+9.4f} | "
-            f"{d['futures_pos']:+8.4f} | ${d['fees_usd']:+8.2f} | ${d['mtm_usd']:+8.2f} | {lat:>13}"
+            f"{label:<28} | {st:<8} | {m['elapsed_s']:6.1f}s | {m['btc']:9.2f} | {ev:>18} | "
+            f"{fills_s:>16} | {bat:>10} | {m['svi_rmse']:8.4f} | "
+            f"${m['fees']:+8.2f} | ${m['mtm']:+8.2f} | {lat:>13}"
         )
 
 

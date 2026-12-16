@@ -145,7 +145,13 @@ class CompositeVenue(VenueAdapter):
         return self.option_venue.positions()
 
     def equity(self) -> float:
-        return self.option_venue.equity() + self.hedge_venue.hedge_equity()
+        # 优先取期权腿独立权益，避免 BinanceVenue.equity() 重复计入未使用的 fapi 权益
+        opt_eq = (
+            self.option_venue.option_equity()
+            if hasattr(self.option_venue, "option_equity")
+            else self.option_venue.equity()
+        )
+        return opt_eq + self.hedge_venue.hedge_equity()
 
     def hedge_futures(self, side: str, qty: float, price: float | None = None) -> str:
         return self.hedge_venue.hedge_futures(side, qty, price)

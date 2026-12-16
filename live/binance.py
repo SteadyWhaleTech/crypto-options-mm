@@ -339,7 +339,9 @@ class BinanceVenue(VenueAdapter, HedgeVenue):
         step = spec.step if spec else 0.01
         params = build_eapi_order_params(instrument, side, qty, price, tick=tick, step=step)
         qs = sign_binance_query(params, self.api_secret)
-        resp = self.pool.post_empty(f"{self.eapi_rest}/eapi/v1/order?{qs}", headers=self._auth_headers())
+        resp = self.pool.post_empty(
+            f"{self.eapi_rest}/eapi/v1/order?{qs}", headers=self._auth_headers(), retries=1
+        )
         oid = str(resp.get("orderId", ""))
         if oid:
             self._order_symbol[oid] = instrument
@@ -380,7 +382,8 @@ class BinanceVenue(VenueAdapter, HedgeVenue):
         resp = self.pool.get_json(f"{self.eapi_rest}/eapi/v1/position?{qs}", headers=self._auth_headers())
         return parse_eapi_positions(resp if isinstance(resp, list) else [])
 
-    def equity(self) -> float:
+    def option_equity(self) -> float:
+        """仅返回 Binance eapi 期权账户 USDT 权益（供 CompositeVenue 避免双计 fapi 权益）。"""
         if self.dry_run or not self.api_key:
             return 0.0
         qs = sign_binance_query({}, self.api_secret)
@@ -389,7 +392,12 @@ class BinanceVenue(VenueAdapter, HedgeVenue):
         for asset in eapi_acc.get("asset", []):
             if asset.get("asset") == "USDT":
                 opt_eq += float(asset.get("equity", 0.0))
-        return opt_eq + self.hedge_equity()
+        return opt_eq
+
+    def equity(self) -> float:
+        if self.dry_run or not self.api_key:
+            return 0.0
+        return self.option_equity() + self.hedge_equity()
 
     # ---- 永续对冲腿（fapi，实现 HedgeVenue） ----
 
@@ -401,7 +409,9 @@ class BinanceVenue(VenueAdapter, HedgeVenue):
             self.underlying, side, qty, price=None, tick=self.perp_tick, step=self.perp_step
         )
         qs = sign_binance_query(params, self.api_secret)
-        resp = self.pool.post_empty(f"{self.fapi_rest}/fapi/v1/order?{qs}", headers=self._auth_headers())
+        resp = self.pool.post_empty(
+            f"{self.fapi_rest}/fapi/v1/order?{qs}", headers=self._auth_headers(), retries=1
+        )
         return str(resp.get("orderId", ""))
 
     def futures_position(self) -> float:
